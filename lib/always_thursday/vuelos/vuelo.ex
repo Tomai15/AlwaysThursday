@@ -4,8 +4,8 @@ defmodule AlwaysThursday.Vuelo do
   """
   use GenServer
 
-  def start_link(args) do
-    GenServer.start_link(__MODULE__, args, name: __MODULE__)
+  def start_link(%{vuelo_id: vuelo_id} = args) do
+    GenServer.start_link(__MODULE__, args, name: {:via, Registry, {AlwaysThursday.VueloRegistry, vuelo_id}})
   end
 
 

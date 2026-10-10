@@ -10,7 +10,8 @@ defmodule AlwaysThursday.Application do
     children = [
       # Starts a worker by calling: AlwaysThursday.Worker.start_link(arg)
       # {AlwaysThursday.Worker, arg}
-    ]
+      {Registry, keys: :unique, name: AlwaysThursday.VueloRegistry},
+      {AlwaysThursday.Vuelo.Supervisor, []}]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
