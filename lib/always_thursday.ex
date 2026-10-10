@@ -13,6 +13,6 @@ defmodule AlwaysThursday do
 
   """
   def hello do
-    :world
+    :ok
   end
 end
