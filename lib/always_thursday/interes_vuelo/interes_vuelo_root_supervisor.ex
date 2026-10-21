@@ -8,7 +8,7 @@ defmodule AlwaysThursday.InteresVuelo.InteresVueloRootSupervisor do
 
   Al reiniciarse, el `InteresVueloSupervisor` vuelve vacío (un `DynamicSupervisor` no
   recuerda a sus hijos), por lo que los intereses existentes se pierden. La persistencia
-  quedó para la etapa distribuida (ver `docs/decisiones.md`).
+  quedó para la etapa distribuida.
   """
   use Supervisor
 

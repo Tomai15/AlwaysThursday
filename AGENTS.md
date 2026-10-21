@@ -113,13 +113,21 @@ qué elegiste y por qué.
 2. **Listar las decisiones pendientes** que implica el pedido.
 3. **Consultarlas** con el formato de arriba y esperar las respuestas.
 4. **Implementar solo lo confirmado.** Si durante la implementación aparece una decisión nueva, frená y consultala.
-5. **Registrar** cada decisión en `docs/decisiones.md`.
+5. **Registrar** en `docs/decisiones.md` las decisiones de diseño o funcionamiento (ver "Registro de decisiones").
 6. **Explicar el código escrito**: qué hace cada parte relevante y cómo se relaciona con lo que se decidió.
 7. Correr `mix format` y `mix test` antes de dar la tarea por terminada, y reportar el resultado real.
 
 ## Registro de decisiones
 
-Cada decisión confirmada se agrega al final de `docs/decisiones.md` con esta plantilla:
+Se registran solo las decisiones que afectan el **diseño o el funcionamiento del sistema**: abstracciones OTP,
+árbol de supervisión, estrategias de restart, comunicación entre procesos, forma y ubicación del estado, manejo
+de errores, API pública, etc.
+
+**No** se registran las decisiones sobre el proceso de trabajo, por ejemplo qué casos testear o cuándo encarar
+un tema ("la persistencia queda para más adelante"). Esas se siguen consultando con el formato de arriba, pero
+no van a `docs/decisiones.md`.
+
+Cada decisión que sí se registra se agrega al final de `docs/decisiones.md` con esta plantilla:
 
 ```markdown
 ## AAAA-MM-DD — Título corto de la decisión
