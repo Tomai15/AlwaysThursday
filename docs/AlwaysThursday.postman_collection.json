@@ -1,0 +1,241 @@
+{
+  "info": {
+    "name": "AlwaysThursday API",
+    "description": "Endpoints del TP. Levantar el servidor con `mix phx.server` (puerto 4000).\n\nCorrer en orden la carpeta \"Flujo completo\": cada request guarda el id que devuelve (usuario_id, vuelo_id) en las variables de la colección y los siguientes lo usan.\n\nEl interés pide vuelos EZE -> MAD de marzo 2026 y el vuelo sale EZE -> MAD el 2026-03-15, así que el último request muestra el vuelo como coincidente.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:4000/api" },
+    { "key": "usuario_id", "value": "" },
+    { "key": "vuelo_id", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Flujo completo",
+      "item": [
+        {
+          "name": "1. Crear usuario",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 201', function () { pm.response.to.have.status(201); });",
+                  "pm.collectionVariables.set('usuario_id', pm.response.json().usuario_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/usuarios"
+          }
+        },
+        {
+          "name": "2. Agregar interés (por mes)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 201', function () { pm.response.to.have.status(201); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/usuarios/{{usuario_id}}/intereses",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lugar_origen\": \"EZE\",\n  \"lugar_destino\": \"MAD\",\n  \"mes_interes\": \"2026-03\"\n}"
+            }
+          }
+        },
+        {
+          "name": "3. Agregar interés (por fecha y mes)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 201', function () { pm.response.to.have.status(201); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/usuarios/{{usuario_id}}/intereses",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lugar_origen\": \"EZE\",\n  \"lugar_destino\": \"MAD\",\n  \"fecha_interes\": \"2026-03-15\",\n  \"mes_interes\": \"2026-03\"\n}"
+            }
+          }
+        },
+        {
+          "name": "4. Crear vuelo",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 201', function () { pm.response.to.have.status(201); });",
+                  "pm.collectionVariables.set('vuelo_id', pm.response.json().vuelo_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/vuelos",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vuelo_nombre\": \"AT100\",\n  \"vuelo_avion\": \"A320\",\n  \"vuelo_origen\": \"EZE\",\n  \"vuelo_destino\": \"MAD\",\n  \"vuelo_fecha_salida\": \"2026-03-15\",\n  \"vuelo_fecha_llegada\": \"2026-03-16\",\n  \"vuelo_hora_salida\": \"22:00:00\",\n  \"vuelo_hora_llegada\": \"14:00:00\",\n  \"vuelo_asiento_ventana\": 10,\n  \"vuelo_asiento_pasillo\": 10,\n  \"vuelo_asiento_centro\": 10\n}"
+            }
+          }
+        },
+        {
+          "name": "5. Obtener vuelo",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/vuelos/{{vuelo_id}}"
+          }
+        },
+        {
+          "name": "6. Vuelos coincidentes del usuario",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('el vuelo creado coincide', function () {",
+                  "  var ids = pm.response.json().map(function (vuelo) { return vuelo.vuelo_id; });",
+                  "  pm.expect(ids).to.include(pm.collectionVariables.get('vuelo_id'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/usuarios/{{usuario_id}}/vuelos_coincidentes"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Errores",
+      "description": "Ejemplos de validaciones (400) y de recurso inexistente (500, decidido: let it crash). Los de intereses usan el usuario_id del flujo completo.",
+      "item": [
+        {
+          "name": "Vuelo inválido (varios errores juntos)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 400', function () { pm.response.to.have.status(400); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/vuelos",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vuelo_nombre\": \"\",\n  \"vuelo_origen\": \"EZE\",\n  \"vuelo_destino\": \"EZE\",\n  \"vuelo_fecha_salida\": \"2026-03-15\",\n  \"vuelo_fecha_llegada\": \"2026-03-15\",\n  \"vuelo_hora_salida\": \"22:00:00\",\n  \"vuelo_hora_llegada\": \"10:00:00\",\n  \"vuelo_asiento_ventana\": -1,\n  \"vuelo_asiento_pasillo\": \"diez\",\n  \"vuelo_asiento_centro\": 10\n}"
+            }
+          }
+        },
+        {
+          "name": "Interés sin fecha ni mes",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 400', function () { pm.response.to.have.status(400); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/usuarios/{{usuario_id}}/intereses",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lugar_origen\": \"EZE\",\n  \"lugar_destino\": \"MAD\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Interés con fecha fuera del mes",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 400', function () { pm.response.to.have.status(400); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/usuarios/{{usuario_id}}/intereses",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lugar_origen\": \"EZE\",\n  \"lugar_destino\": \"MAD\",\n  \"fecha_interes\": \"2026-04-02\",\n  \"mes_interes\": \"2026-03\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Vuelo inexistente (500)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 500', function () { pm.response.to.have.status(500); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/vuelos/no-existe"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,26 +1,38 @@
 defmodule AlwaysThursday.PubSubVuelosTest do
   use ExUnit.Case
 
-  alias AlwaysThursday.Vuelo
-  alias AlwaysThursday.Usuario.{Usuario, UsuarioSupervisor}
+  alias AlwaysThursday.Usuario.Usuario
+  alias AlwaysThursday.Usuario.UsuarioSupervisor
   alias AlwaysThursday.InteresVuelo.InteresVueloSupervisor
 
-  # La app ya levanta el árbol completo; cada test usa ids y rutas únicas para no pisarse.
+  # La app ya levanta el árbol completo; cada test usa rutas únicas para no pisarse.
   setup do
-    n = System.unique_integer([:positive])
-    usuario_id = "usuario-#{n}"
-    {:ok, _} = UsuarioSupervisor.start_usuario(usuario_id)
-    %{n: n, usuario_id: usuario_id, origen: "ORI#{n}", destino: "DES#{n}"}
+    numero_unico = System.unique_integer([:positive])
+    {:ok, usuario_id} = UsuarioSupervisor.start_usuario()
+
+    %{
+      numero_unico: numero_unico,
+      usuario_id: usuario_id,
+      origen: "ORI#{numero_unico}",
+      destino: "DES#{numero_unico}"
+    }
   end
 
-  defp crear_vuelo(ctx, sufijo, fecha_salida, destino \\ nil) do
-    {:ok, pid} =
-      Vuelo.Supervisor.start_vuelo(%{
-        vuelo_id: "vuelo-#{ctx.n}-#{sufijo}",
-        vuelo_nombre: "AT#{ctx.n}",
+  # Si no se pasa destino, usa el de la ruta del test.
+  defp crear_vuelo(contexto, fecha_salida, destino \\ nil) do
+    destino_del_vuelo =
+      if destino == nil do
+        contexto.destino
+      else
+        destino
+      end
+
+    {:ok, vuelo_id} =
+      AlwaysThursday.Vuelo.Supervisor.start_vuelo(%{
+        vuelo_nombre: "AT#{contexto.numero_unico}",
         vuelo_avion: "A320",
-        vuelo_origen: ctx.origen,
-        vuelo_destino: destino || ctx.destino,
+        vuelo_origen: contexto.origen,
+        vuelo_destino: destino_del_vuelo,
         vuelo_fecha_salida: fecha_salida,
         vuelo_fecha_llegada: fecha_salida,
         vuelo_hora_salida: ~T[10:00:00],
@@ -31,64 +43,71 @@ defmodule AlwaysThursday.PubSubVuelosTest do
       })
 
     # El call se atiende después del handle_continue: cuando vuelve, el broadcast ya se hizo.
-    GenServer.call(pid, :get_status)
+    AlwaysThursday.obtener_vuelo(vuelo_id)
   end
 
-  defp crear_interes(ctx, fecha, mes) do
-    {:ok, pid} =
+  defp crear_interes(contexto, fecha, mes) do
+    {:ok, pid_interes} =
       InteresVueloSupervisor.start_interes_vuelo(%{
-        interes_vuelo_id: "interes-#{ctx.n}-#{System.unique_integer([:positive])}",
-        usuario_id: ctx.usuario_id,
+        interes_vuelo_id:
+          "interes-#{contexto.numero_unico}-#{System.unique_integer([:positive])}",
+        usuario_id: contexto.usuario_id,
         fecha_interes: fecha,
         mes_interes: mes,
-        lugar_origen: ctx.origen,
-        lugar_destino: ctx.destino
+        lugar_origen: contexto.origen,
+        lugar_destino: contexto.destino
       })
 
-    sincronizar(pid)
-    pid
+    sincronizar(pid_interes)
+    pid_interes
   end
 
   # :sys.get_state se encola detrás de lo que ya está en el mailbox (escaneo, broadcasts).
-  defp sincronizar(pid), do: :sys.get_state(pid)
+  defp sincronizar(pid) do
+    :sys.get_state(pid)
+  end
 
   defp ids_notificados(usuario_id) do
-    usuario_id |> Usuario.obtener_vuelos_coincidentes() |> Enum.map(& &1.vuelo_id)
+    vuelos_coincidentes = Usuario.obtener_vuelos_coincidentes(usuario_id)
+
+    Enum.map(vuelos_coincidentes, fn vuelo ->
+      vuelo.vuelo_id
+    end)
   end
 
-  test "un vuelo nuevo notifica a un interés existente", ctx do
-    interes = crear_interes(ctx, nil, {2026, 3})
-    vuelo = crear_vuelo(ctx, "a", ~D[2026-03-15])
+  test "un vuelo nuevo notifica a un interés existente", contexto do
+    interes = crear_interes(contexto, nil, {2026, 3})
+    vuelo = crear_vuelo(contexto, ~D[2026-03-15])
     sincronizar(interes)
 
-    assert ids_notificados(ctx.usuario_id) == [vuelo.vuelo_id]
+    assert ids_notificados(contexto.usuario_id) == [vuelo.vuelo_id]
   end
 
-  test "un interés nuevo encuentra un vuelo existente", ctx do
-    vuelo = crear_vuelo(ctx, "a", ~D[2026-03-15])
-    crear_interes(ctx, ~D[2026-03-15], nil)
+  test "un interés nuevo encuentra un vuelo existente", contexto do
+    vuelo = crear_vuelo(contexto, ~D[2026-03-15])
+    crear_interes(contexto, ~D[2026-03-15], nil)
 
-    assert ids_notificados(ctx.usuario_id) == [vuelo.vuelo_id]
+    assert ids_notificados(contexto.usuario_id) == [vuelo.vuelo_id]
   end
 
-  test "no notifica vuelos de otra ruta, otro día u otro mes", ctx do
-    interes = crear_interes(ctx, ~D[2026-03-15], {2026, 3})
-    crear_vuelo(ctx, "otra-ruta", ~D[2026-03-15], "OTRO#{ctx.n}")
-    crear_vuelo(ctx, "otro-dia", ~D[2026-03-16])
-    crear_vuelo(ctx, "otro-mes", ~D[2026-04-15])
+  test "no notifica vuelos de otra ruta, otro día u otro mes", contexto do
+    interes = crear_interes(contexto, ~D[2026-03-15], {2026, 3})
+    crear_vuelo(contexto, ~D[2026-03-15], "OTRO#{contexto.numero_unico}")
+    crear_vuelo(contexto, ~D[2026-03-16])
+    crear_vuelo(contexto, ~D[2026-04-15])
     sincronizar(interes)
 
-    assert ids_notificados(ctx.usuario_id) == []
+    assert ids_notificados(contexto.usuario_id) == []
   end
 
-  test "no notifica dos veces el mismo vuelo", ctx do
-    vuelo = crear_vuelo(ctx, "a", ~D[2026-03-15])
-    interes = crear_interes(ctx, nil, {2026, 3})
+  test "no notifica dos veces el mismo vuelo", contexto do
+    vuelo = crear_vuelo(contexto, ~D[2026-03-15])
+    interes = crear_interes(contexto, nil, {2026, 3})
 
     # Simula que el vuelo llega también por el tópico después del escaneo.
     send(interes, {:vuelo_creado, vuelo})
     sincronizar(interes)
 
-    assert ids_notificados(ctx.usuario_id) == [vuelo.vuelo_id]
+    assert ids_notificados(contexto.usuario_id) == [vuelo.vuelo_id]
   end
 end

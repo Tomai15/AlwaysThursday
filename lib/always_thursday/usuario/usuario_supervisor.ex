@@ -5,13 +5,19 @@ defmodule AlwaysThursday.Usuario.UsuarioSupervisor do
     DynamicSupervisor.start_link(__MODULE__, args, name: __MODULE__)
   end
 
-  def init(args) do
+  def init(_args) do
     # One for one: si un usuario se cae, se reinicia solo ese usuario
     DynamicSupervisor.init(strategy: :one_for_one)
   end
 
-  def start_usuario(usuario_id) do
-    DynamicSupervisor.start_child(__MODULE__, {AlwaysThursday.Usuario.Usuario, usuario_id})
+  # El id lo genera el sistema. Devuelve {:ok, usuario_id}.
+  def start_usuario() do
+    usuario_id = Uniq.UUID.uuid7()
+
+    case DynamicSupervisor.start_child(__MODULE__, {AlwaysThursday.Usuario.Usuario, usuario_id}) do
+      {:ok, _pid_usuario} -> {:ok, usuario_id}
+      {:error, motivo} -> {:error, motivo}
+    end
   end
 
   def stop_usuario(usuario_id) do
@@ -23,17 +29,21 @@ defmodule AlwaysThursday.Usuario.UsuarioSupervisor do
   end
 
   def get_usuario(usuario_id) do
-    DynamicSupervisor.which_children(__MODULE__)
-    |> Enum.find(fn {_, pid, _, _} ->
+    hijos = DynamicSupervisor.which_children(__MODULE__)
+
+    Enum.find(hijos, fn {_id, pid, _tipo, _modulos} ->
       pid == AlwaysThursday.Usuario.Usuario.get_pid(usuario_id)
     end)
   end
 
   def get_usuario_pid(usuario_id) do
-    DynamicSupervisor.which_children(__MODULE__)
-    |> Enum.find(fn {_, pid, _, _} ->
-      pid == AlwaysThursday.Usuario.Usuario.get_pid(usuario_id)
-    end)
-    |> elem(1)
+    hijos = DynamicSupervisor.which_children(__MODULE__)
+
+    hijo_encontrado =
+      Enum.find(hijos, fn {_id, pid, _tipo, _modulos} ->
+        pid == AlwaysThursday.Usuario.Usuario.get_pid(usuario_id)
+      end)
+
+    elem(hijo_encontrado, 1)
   end
 end

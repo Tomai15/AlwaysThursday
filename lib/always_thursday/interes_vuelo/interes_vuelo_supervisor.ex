@@ -5,7 +5,7 @@ defmodule AlwaysThursday.InteresVuelo.InteresVueloSupervisor do
     DynamicSupervisor.start_link(__MODULE__, args, name: __MODULE__)
   end
 
-  def init(args) do
+  def init(_args) do
     # one for one: si un proceso termina, se inicia uno nuevo
     # one for all: si un proceso termina, se terminan todos los procesos
     DynamicSupervisor.init(strategy: :one_for_one)

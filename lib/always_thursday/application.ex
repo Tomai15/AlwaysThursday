@@ -14,7 +14,9 @@ defmodule AlwaysThursday.Application do
       {AlwaysThursday.Vuelo.Supervisor, []},
       {Registry, keys: :unique, name: AlwaysThursday.UsuarioRegistry},
       {AlwaysThursday.Usuario.UsuarioSupervisor, []},
-      {AlwaysThursday.InteresVuelo.InteresVueloRootSupervisor, []}
+      {AlwaysThursday.InteresVuelo.InteresVueloRootSupervisor, []},
+      # Último: cuando empieza a aceptar requests, el resto del sistema ya está levantado
+      AlwaysThursdayWeb.Endpoint
     ]
 
     # See https://hexdocs.pm/elixir/Supervisor.html

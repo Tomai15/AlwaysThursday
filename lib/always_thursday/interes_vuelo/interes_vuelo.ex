@@ -3,18 +3,27 @@ defmodule AlwaysThursday.InteresVuelo.InteresVuelo do
 
   alias AlwaysThursday.Usuario.Usuario
 
+  # El valor en el Registry permite que el Usuario liste sus intereses sin consultar a cada proceso.
   def start_link(
         %{
           interes_vuelo_id: interes_vuelo_id,
-          usuario_id: _usuario_id,
-          fecha_interes: _fecha_interes,
-          mes_interes: _mes_interes,
-          lugar_origen: _lugar_origen,
-          lugar_destino: _lugar_destino
+          usuario_id: usuario_id,
+          fecha_interes: fecha_interes,
+          mes_interes: mes_interes,
+          lugar_origen: lugar_origen,
+          lugar_destino: lugar_destino
         } = args
       ) do
+    valor = %{
+      usuario_id: usuario_id,
+      lugar_origen: lugar_origen,
+      lugar_destino: lugar_destino,
+      fecha_interes: fecha_interes,
+      mes_interes: mes_interes
+    }
+
     GenServer.start_link(__MODULE__, args,
-      name: {:via, Registry, {AlwaysThursday.InteresVueloRegistry, interes_vuelo_id}}
+      name: {:via, Registry, {AlwaysThursday.InteresVueloRegistry, interes_vuelo_id, valor}}
     )
   end
 
@@ -26,15 +35,28 @@ defmodule AlwaysThursday.InteresVuelo.InteresVuelo do
   end
 
   def handle_continue(:escanear, estado) do
-    estado =
-      AlwaysThursday.VueloRegistry
-      |> Registry.select([
-        {{:_, :"$1", {estado.lugar_origen, estado.lugar_destino}}, [], [:"$1"]}
-      ])
-      |> Enum.map(&GenServer.call(&1, :get_status))
-      |> Enum.reduce(estado, &procesar/2)
+    # Match spec: de cada entrada {vuelo_id, pid, {origen, destino}} se queda con el vuelo_id ($1)
+    # de los vuelos cuya ruta es la de este interés.
+    ruta_del_interes = {estado.lugar_origen, estado.lugar_destino}
+    patron = {:"$1", :_, ruta_del_interes}
+    condiciones = []
+    resultado = [:"$1"]
 
-    {:noreply, estado}
+    ids_vuelos_de_la_ruta =
+      Registry.select(AlwaysThursday.VueloRegistry, [{patron, condiciones, resultado}])
+
+    vuelos_de_la_ruta =
+      Enum.map(ids_vuelos_de_la_ruta, fn vuelo_id ->
+        AlwaysThursday.Vuelo.obtener_datos(vuelo_id)
+      end)
+
+    # Procesa cada vuelo pasando el estado actualizado al siguiente.
+    estado_final =
+      Enum.reduce(vuelos_de_la_ruta, estado, fn vuelo, estado_acumulado ->
+        procesar(vuelo, estado_acumulado)
+      end)
+
+    {:noreply, estado_final}
   end
 
   def handle_info({:vuelo_creado, vuelo}, estado) do
@@ -42,9 +64,12 @@ defmodule AlwaysThursday.InteresVuelo.InteresVuelo do
   end
 
   defp procesar(vuelo, estado) do
-    if coincide?(estado, vuelo) and not MapSet.member?(estado.vuelos_notificados, vuelo.vuelo_id) do
+    ya_notificado = MapSet.member?(estado.vuelos_notificados, vuelo.vuelo_id)
+
+    if coincide?(estado, vuelo) and not ya_notificado do
       :ok = Usuario.notificar_vuelo_coincidente(estado.usuario_id, vuelo)
-      %{estado | vuelos_notificados: MapSet.put(estado.vuelos_notificados, vuelo.vuelo_id)}
+      vuelos_notificados_actualizados = MapSet.put(estado.vuelos_notificados, vuelo.vuelo_id)
+      %{estado | vuelos_notificados: vuelos_notificados_actualizados}
     else
       estado
     end

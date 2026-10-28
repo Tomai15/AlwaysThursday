@@ -15,6 +15,12 @@ defmodule AlwaysThursday.Vuelo do
     )
   end
 
+  # API del cliente: el resto del sistema pide los datos del vuelo con esta función, sin conocer
+  # el mensaje :get_status ni cómo se encuentra el proceso.
+  def obtener_datos(vuelo_id) do
+    GenServer.call({:via, Registry, {AlwaysThursday.VueloRegistry, vuelo_id}}, :get_status)
+  end
+
   def init(%{
         vuelo_id: vuelo_id,
         vuelo_nombre: vuelo_nombre,

@@ -7,7 +7,9 @@ defmodule AlwaysThursday.MixProject do
       version: "0.1.0",
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
-      deps: deps()
+      deps: deps(),
+      # Necesario para que Phoenix.CodeReloader recompile en dev
+      listeners: [Phoenix.CodeReloader]
     ]
   end
 
@@ -22,7 +24,10 @@ defmodule AlwaysThursday.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:phoenix_pubsub, "~> 2.1"}
+      {:phoenix_pubsub, "~> 2.1"},
+      {:phoenix, "~> 1.8"},
+      {:bandit, "~> 1.5"},
+      {:uniq, "~> 0.6"}
       # {:dep_from_hexpm, "~> 0.3.0"},
       # {:dep_from_git, git: "https://github.com/elixir-lang/my_dep.git", tag: "0.1.0"}
     ]

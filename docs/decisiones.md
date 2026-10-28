@@ -107,3 +107,174 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Opciones consideradas:** en la raíz `:one_for_one`; raíz cambiada a `:rest_for_one`; supervisor nuevo `:rest_for_one` (con o sin los vuelos y usuarios adentro).
 - **Elegida:** `AlwaysThursday.InteresVuelo.InteresVueloRootSupervisor` (`:rest_for_one`) con `AlwaysThursday.PubSub`, `InteresVueloRegistry` e `InteresVueloSupervisor`. `UsuarioRegistry` y `UsuarioSupervisor` van en la raíz antes que él; los vuelos siguen en la raíz.
 - **Motivo:** Supervisor propio: "para no afectar al resto de procesos que no manejan esa lógica o no necesitan reiniciarse". Registry adentro: "necesitamos que se reinicie en caso de que se caiga el pubsub para que se vuelva a suscribir". Usuarios y vuelos afuera: "no necesitan reiniciarse".
+
+## 2026-10-21 — Framework para la API REST
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** exponer el sistema por una API REST que llame a los procesos existentes (`Vuelo`, `Usuario`, `InteresVuelo`).
+- **Opciones consideradas:** Plug + Bandit con `Plug.Router` (estilo Flask); Phoenix en modo API.
+- **Elegida:** Phoenix en modo API (sin HTML, assets ni base de datos).
+- **Motivo:** "Separarlo en capas le da menos acoplamiento y es más entendible."
+
+## 2026-10-21 — Integración de Phoenix, servidor HTTP y JSON
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** agregar Phoenix a un proyecto `mix` que ya existe.
+- **Opciones consideradas:** generar un proyecto con `mix phx.new` y migrar el código, o agregar Phoenix a mano; Bandit o Cowboy; `JSON` de Elixir o `Jason`.
+- **Elegida:** Phoenix agregado a mano, con Bandit como servidor HTTP y el módulo `JSON` de Elixir.
+- **Motivo:** pendiente.
+
+## 2026-10-21 — Ubicación del Endpoint en el árbol y puerto
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** dónde se levanta el servidor HTTP.
+- **Opciones consideradas:** último hijo de la raíz; otra posición o un supervisor propio. Puerto 4000 u otro, fijo o configurable.
+- **Elegida:** `AlwaysThursdayWeb.Endpoint` como último hijo de la raíz, en el puerto 4000.
+- **Motivo:** pendiente.
+
+## 2026-10-21 — Estructura de la capa web y configuración
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** organizar los módulos web y la configuración del proyecto.
+- **Opciones consideradas:** `AlwaysThursdayWeb.*` en `lib/always_thursday_web/` o `AlwaysThursday.Web.*`; `config/` completa (`config.exs`, `dev.exs`, `test.exs`, `prod.exs`, `runtime.exs`) o solo `config.exs`.
+- **Elegida:** `AlwaysThursdayWeb.*` en `lib/always_thursday_web/` y `config/` completa.
+- **Motivo:** pendiente.
+
+## 2026-10-21 — Los controladores llaman a una fachada
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** qué llama la capa web para operar sobre el sistema.
+- **Opciones consideradas:** una fachada; los supervisores y procesos directamente.
+- **Elegida:** fachada en el módulo `AlwaysThursday`.
+- **Motivo:** pendiente.
+
+## 2026-10-21 — Rutas y plugs de la API
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** armar el `Router` y el `Endpoint`.
+- **Opciones consideradas:** rutas con o sin prefijo `/api`; plugs del generador de Phoenix o solo los que se usan.
+- **Elegida:** prefijo `/api` y los mismos plugs que el generador (`CodeReloader` en dev, `RequestId`, `Telemetry`, `Parsers`, `MethodOverride`, `Head`, `Session`).
+- **Motivo:** pendiente.
+
+## 2026-10-21 — Alta, consulta y baja de intereses a través de `Usuario`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** `Usuario.agregar_interes_vuelo/1`, `eliminar_interes_vuelo/1` y `obtener_intereses_vuelos/1` no tenían handlers y tiraban abajo al proceso.
+- **Opciones consideradas:** que el interés lo cree el `Usuario` o la fachada; guardar los intereses en el estado del `Usuario` o consultar el `InteresVueloRegistry` (valor `usuario_id`); id enviado por el cliente o generado por el sistema; baja con `DynamicSupervisor.terminate_child/2` o con `GenServer.stop/1`.
+- **Elegida:** lo crea el `Usuario`; los intereses de un usuario se obtienen consultando el `InteresVueloRegistry`; el id lo genera el sistema; la baja se hace con `DynamicSupervisor.terminate_child/2`.
+- **Motivo:** pendiente.
+
+## 2026-10-21 — Detalle de la API de intereses en `Usuario`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** implementar lo decidido en "Alta, consulta y baja de intereses a través de `Usuario`".
+- **Opciones consideradas:** id con `System.unique_integer`, bytes de `:crypto` o UUID (`uniq`, `elixir_uuid`, `Ecto.UUID`; v4 o v7); `call` o `cast` para agregar/eliminar; consulta a través del proceso `Usuario` o directa al registry; devolver ids o datos; datos desde el valor del registry o con un `call` a cada interés; verificar o no que el interés sea del usuario al eliminar.
+- **Elegida:** UUID v7 con la dependencia `uniq`. `agregar_interes_vuelo` y `eliminar_interes_vuelo` son `call`. `obtener_intereses_vuelos` es un `call` al `Usuario`, que consulta el registry y devuelve los datos de cada interés. Cada `InteresVuelo` se registra con el valor `%{usuario_id, lugar_origen, lugar_destino, fecha_interes, mes_interes}`. Al eliminar se verifica que el interés sea del usuario; si no, `{:error, :no_encontrado}`.
+- **Motivo:** pendiente.
+
+## 2026-10-25 — La baja de un interés no es instantánea para las consultas
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** después de `DynamicSupervisor.terminate_child/2`, el `InteresVueloRegistry` borra la entrada de forma asíncrona (cuando procesa el `EXIT`), así que una consulta inmediata puede devolver el interés borrado.
+- **Opciones consideradas:** aceptar la consistencia eventual; filtrar procesos muertos con `Process.alive?/1` en la consulta; que el interés se desregistre solo antes de terminar.
+- **Elegida:** aceptar la consistencia eventual, dejando un aviso en `Usuario.eliminar_interes_vuelo/1`. El test espera a que la entrada desaparezca.
+- **Motivo:** "Aceptemos que puede pasar, con un aviso que no es instantaneo."
+
+## 2026-10-25 — Endpoints de la API
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** definir qué expone la API REST.
+- **Opciones consideradas:** solo `POST /api/usuarios`, `POST /api/vuelos`, `GET /api/vuelos/:id`, `POST /api/usuarios/:id/intereses` y `GET /api/usuarios/:id/vuelos_coincidentes`; o además listar y borrar intereses.
+- **Elegida:** solo esos 5 endpoints.
+- **Motivo:** "No entiendo para que queremos mas."
+
+## 2026-10-25 — Ids de usuarios y vuelos generados por el sistema
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** `start_usuario/1` y `start_vuelo/1` reciben el id desde afuera.
+- **Opciones consideradas:** id enviado por el cliente; generado por el sistema (UUID v7, como los intereses); distinto según la entidad.
+- **Elegida:** generado por el sistema, UUID v7.
+- **Motivo:** "Me suena rarisimo que un id lo decida el cliente."
+
+## 2026-10-25 — Usuario o vuelo inexistente en la API
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** un `GenServer.call` a un nombre `:via` no registrado hace un exit `{:noproc, _}` que mata al proceso del request.
+- **Opciones consideradas:** let it crash (500); verificar con `Registry.lookup` en la fachada (404); capturar `{:noproc, _}` con `catch :exit` (404).
+- **Elegida:** let it crash; el cliente recibe un 500.
+- **Motivo:** "Asumamos que puede dar un 500, en el peor de los casos lo arreglamos despues."
+
+## 2026-10-25 — Formato del JSON de la API
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** JSON no tiene fechas ni tuplas; hay que convertir en los controladores.
+- **Opciones consideradas:** nombres de campos iguales a los internos o cortos; mes como string `"2026-03"` u objeto `{"anio", "mes"}`.
+- **Elegida:** los mismos nombres que internamente (`vuelo_origen`, `lugar_destino`, …); fechas y horas en ISO (`"2026-03-15"`, `"10:00:00"`); mes como string `"AAAA-MM"`, parseado por nosotros.
+- **Motivo:** nombres: "No entiendo para que hariamos tanto quilombo". Mes: "que el laburo lo hagamos nosotros".
+
+## 2026-10-25 — Validaciones en los controladores
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** qué valida la capa web antes de llamar a la fachada.
+- **Opciones consideradas:** solo campos obligatorios y formatos; además reglas de negocio. Código 400, 422 o ambos. Cuerpo `{"errors": {"campo": "mensaje"}}` o `{"error": "mensaje"}`.
+- **Elegida:** campos obligatorios, formatos y todas las reglas de negocio propuestas: llegada posterior a la salida (fecha + hora), asientos enteros `>= 0`, origen distinto de destino, textos no vacíos, y en el interés la fecha dentro del mes si vienen ambos. Responde 400 con `{"errors": {"campo": "mensaje"}}` juntando todos los errores.
+- **Motivo:** "Todo ese laburo evita que llegue a nuestro backend posta." / "validemos todas las que se puedan" / cuerpo "lo mas detallado posible".
+
+## 2026-10-25 — Estructura de los controladores
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** cómo se declaran los controladores y cómo arman la respuesta.
+- **Opciones consideradas:** módulo `AlwaysThursdayWeb` con macros o `use Phoenix.Controller` en cada uno; módulos `*JSON` o `json(conn, mapa)` en el controlador.
+- **Elegida:** `use Phoenix.Controller, formats: [:json]` en cada controlador y `json(conn, mapa)` directo.
+- **Motivo:** "Quiero entender el codigo" / "para que se entienda el codigo metemos el json ahi".
+
+## 2026-10-25 — Respuestas exitosas de la API
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** qué devuelven los endpoints cuando todo sale bien.
+- **Opciones consideradas:** `201` con el recurso creado, `201` solo con el id, o `200`.
+- **Elegida:** los POST responden `201` con el recurso creado (el usuario solo tiene id); los GET, `200`.
+- **Motivo:** "Lo mas detallado posible."
+
+## 2026-10-25 — Dónde se genera el id de usuarios y vuelos
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** con ids generados por el sistema, falta definir quién los genera.
+- **Opciones consideradas:** la fachada (y los supervisores siguen recibiendo el id); los supervisores.
+- **Elegida:** los supervisores: `UsuarioSupervisor.start_usuario/0` y `Vuelo.Supervisor.start_vuelo/1` (sin `vuelo_id`) generan un UUID v7 y devuelven `{:ok, id}`.
+- **Motivo:** "Lo elegimos ahi porque si posteriormente algun servicio interno necesita crear algo, el supervisor debe tener esa logica ya que es el orquestador."
+
+## 2026-10-25 — Nombres de la fachada y los controladores
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** API de la fachada `AlwaysThursday` y controladores web.
+- **Opciones consideradas:** los nombres propuestos o cambiarlos.
+- **Elegida:** fachada `crear_usuario/0`, `crear_vuelo/1`, `obtener_vuelo/1`, `agregar_interes/2`, `obtener_vuelos_coincidentes/1` (se borró `hello/0`); controladores `UsuarioController` y `VueloController`.
+- **Motivo:** "Estan bien los nombres."
+
+## 2026-10-27 — Todos los GenServer exponen una API del cliente
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** `Usuario` encapsulaba sus mensajes en funciones públicas, pero `Vuelo` no: la fachada e `InteresVuelo` le mandaban `:get_status` directamente.
+- **Opciones consideradas:** dejarlo así; agregar una función de API en `Vuelo`.
+- **Elegida:** `Vuelo.obtener_datos/1`, que recibe el `vuelo_id` y busca el proceso con `:via`, igual que `Usuario`. La fachada e `InteresVuelo` la usan; el escaneo de `InteresVuelo` pasa a obtener ids del registry en vez de pids. La convención quedó escrita en `AGENTS.md` ("Convención de procesos").
+- **Motivo:** "Así queda todo igual y no tenemos distintas convenciones."

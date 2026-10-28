@@ -107,6 +107,33 @@ Recordale amablemente la regla de este proyecto y pedile que elija. Si insiste e
 hacelo, pero registrá la decisión en `docs/decisiones.md` con **"Decidido por: delegado a la IA"** y explicá
 qué elegiste y por qué.
 
+## Estilo de código
+
+El código tiene que ser lo más claro y expresivo posible, aunque quede más largo:
+
+- **Nombres largos y descriptivos** para variables y funciones (`interes_vuelo_id`, `conn_con_estado`,
+  `vuelos_de_la_ruta`), nunca abreviaturas como `n`, `ctx` o `x`.
+- **Sin azúcar sintáctico difícil de leer**: no usar el pipe `|>`, ni `with … <-`, ni la captura `&`
+  (`&(&1.campo)`, `&funcion/1`), ni el alias múltiple `alias Modulo.{A, B}`. En su lugar, variables
+  intermedias, `case` anidados, `fn … end` y un `alias` por línea.
+- Toda sintaxis que aparezca en el repo tiene que estar explicada en `docs/sintaxis-elixir.md`.
+  Si usás algo que no está ahí, agregalo con un ejemplo del propio código.
+
+## Convención de procesos (API del cliente)
+
+Todo `GenServer` del proyecto sigue la convención de `AlwaysThursday.Usuario.Usuario`:
+
+- El módulo tiene **dos partes**: funciones públicas de **API del cliente** (corren en el proceso de quien
+  llama y solo arman y envían el mensaje) y **callbacks** (`init`, `handle_call`, `handle_info`, …, que
+  corren en el proceso del GenServer y son los únicos que tocan su estado).
+- **Nadie fuera del módulo le manda mensajes directamente** (`GenServer.call`, `GenServer.cast`, `send`).
+  Siempre se llama a una función de su API. El formato de los mensajes es un detalle interno del módulo.
+- Las funciones de API reciben el **id** del proceso (no el pid) y lo buscan con `{:via, Registry, …}`.
+- Lo mismo con los supervisores: se usan a través de sus funciones (`start_usuario/0`, `start_vuelo/1`, …),
+  no llamando a `DynamicSupervisor.start_child` desde afuera.
+- **Excepciones:** los mensajes de `Phoenix.PubSub` (por ejemplo `{:vuelo_creado, vuelo}`), que son un
+  contrato compartido entre quien publica y quien se suscribe, y los tests que simulan mensajes a propósito.
+
 ## Flujo de trabajo
 
 1. **Entender el pedido.** Si algo es ambiguo, preguntá.
