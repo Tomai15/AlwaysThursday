@@ -10,8 +10,8 @@ defmodule AlwaysThursday do
   alias AlwaysThursday.Usuario.UsuarioSupervisor
 
   # Devuelve {:ok, usuario_id}.
-  def crear_usuario() do
-    UsuarioSupervisor.start_usuario()
+  def crear_usuario(mail_usuario) do
+    UsuarioSupervisor.start_usuario(mail_usuario)
   end
 
   # Recibe los datos del vuelo sin id. Devuelve {:ok, vuelo_id}.

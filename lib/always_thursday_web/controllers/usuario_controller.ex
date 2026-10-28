@@ -2,7 +2,8 @@ defmodule AlwaysThursdayWeb.UsuarioController do
   @moduledoc """
   Endpoints de usuarios:
 
-    * `POST /api/usuarios` crea un usuario. Responde 201 con su id.
+    * `POST /api/usuarios` crea un usuario con su `mail_usuario`. Responde 201 con su id, o 400
+      si el mail falta o no es un texto.
     * `POST /api/usuarios/:usuario_id/intereses` agrega un interés. Responde 201 con el interés
       creado, o 400 con todos los errores.
     * `GET /api/usuarios/:usuario_id/vuelos_coincidentes` devuelve la lista de vuelos coincidentes.
@@ -12,11 +13,18 @@ defmodule AlwaysThursdayWeb.UsuarioController do
   use Phoenix.Controller, formats: [:json]
 
   # POST /api/usuarios
-  def crear(conn, _parametros) do
-    {:ok, usuario_id} = AlwaysThursday.crear_usuario()
+  def crear(conn, parametros) do
+    case validar_usuario(parametros) do
+      {:ok, mail_usuario} ->
+        {:ok, usuario_id} = AlwaysThursday.crear_usuario(mail_usuario)
 
-    conn_con_estado = put_status(conn, 201)
-    json(conn_con_estado, %{usuario_id: usuario_id})
+        conn_con_estado = put_status(conn, 201)
+        json(conn_con_estado, %{usuario_id: usuario_id})
+
+      {:error, errores} ->
+        conn_con_estado = put_status(conn, 400)
+        json(conn_con_estado, %{errors: errores})
+    end
   end
 
   # POST /api/usuarios/:usuario_id/intereses
@@ -63,6 +71,18 @@ defmodule AlwaysThursdayWeb.UsuarioController do
   # Igual que en VueloController: cada leer_* devuelve {valor, errores} para juntar todos los
   # errores en vez de cortar en el primero.
   # ---------------------------------------------------------------------------------------------
+
+  defp validar_usuario(parametros) do
+    errores = %{}
+
+    {mail_usuario, errores} = leer_texto(parametros, "mail_usuario", errores)
+
+    if map_size(errores) == 0 do
+      {:ok, mail_usuario}
+    else
+      {:error, errores}
+    end
+  end
 
   defp validar_interes(parametros) do
     errores = %{}

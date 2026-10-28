@@ -11,10 +11,13 @@ defmodule AlwaysThursday.Usuario.UsuarioSupervisor do
   end
 
   # El id lo genera el sistema. Devuelve {:ok, usuario_id}.
-  def start_usuario() do
+  def start_usuario(mail_usuario) do
     usuario_id = Uniq.UUID.uuid7()
 
-    case DynamicSupervisor.start_child(__MODULE__, {AlwaysThursday.Usuario.Usuario, usuario_id}) do
+    case DynamicSupervisor.start_child(
+           __MODULE__,
+           {AlwaysThursday.Usuario.Usuario, {usuario_id, mail_usuario}}
+         ) do
       {:ok, _pid_usuario} -> {:ok, usuario_id}
       {:error, motivo} -> {:error, motivo}
     end

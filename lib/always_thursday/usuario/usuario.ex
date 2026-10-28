@@ -7,15 +7,19 @@ defmodule AlwaysThursday.Usuario.Usuario do
 
   alias AlwaysThursday.InteresVuelo.InteresVueloSupervisor
 
-  def start_link(usuario_id) do
-    GenServer.start_link(__MODULE__, usuario_id,
+  def start_link({usuario_id, mail_usuario}) do
+    GenServer.start_link(__MODULE__, {usuario_id, mail_usuario},
       name: {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}}
     )
   end
 
-  @spec init(any()) :: {:ok, %{usuario_id: any(), vuelos_coincidentes: []}}
-  def init(usuario_id) do
-    estado_inicial = %{usuario_id: usuario_id, vuelos_coincidentes: []}
+  def init({usuario_id, mail_usuario}) do
+    estado_inicial = %{
+      usuario_id: usuario_id,
+      mail_usuario: mail_usuario,
+      vuelos_coincidentes: []
+    }
+
     {:ok, estado_inicial}
   end
 
@@ -136,6 +140,7 @@ defmodule AlwaysThursday.Usuario.Usuario do
   def handle_call({:notificar_vuelo_coincidente, datos_vuelo}, _from, estado) do
     vuelos_actualizados = [datos_vuelo | estado.vuelos_coincidentes]
     nuevo_estado = %{estado | vuelos_coincidentes: vuelos_actualizados}
+    # TODO logica de notificacion al usuario
     {:reply, :ok, nuevo_estado}
   end
 
