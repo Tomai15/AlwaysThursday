@@ -5,6 +5,7 @@ defmodule AlwaysThursday.Usuario.Usuario do
   """
   use GenServer
 
+  alias AlwaysThursday.EnvioMail.EnvioMailSupervisor
   alias AlwaysThursday.InteresVuelo.InteresVueloSupervisor
 
   def start_link({usuario_id, mail_usuario}) do
@@ -138,10 +139,25 @@ defmodule AlwaysThursday.Usuario.Usuario do
   end
 
   def handle_call({:notificar_vuelo_coincidente, datos_vuelo}, _from, estado) do
-    vuelos_actualizados = [datos_vuelo | estado.vuelos_coincidentes]
-    nuevo_estado = %{estado | vuelos_coincidentes: vuelos_actualizados}
-    # TODO logica de notificacion al usuario
-    {:reply, :ok, nuevo_estado}
+    datos_envio = %{
+      mail_usuario: estado.mail_usuario,
+      vuelo_nombre: datos_vuelo.vuelo_nombre,
+      vuelo_origen: datos_vuelo.vuelo_origen,
+      vuelo_destino: datos_vuelo.vuelo_destino,
+      vuelo_fecha_salida: datos_vuelo.vuelo_fecha_salida,
+      vuelo_hora_salida: datos_vuelo.vuelo_hora_salida
+    }
+
+    # Primero se encarga el Task. El :ok de este call significa eso, no que el SMTP ya haya contestado.
+    case EnvioMailSupervisor.start_envio(datos_envio) do
+      {:ok, _pid_envio} ->
+        vuelos_actualizados = [datos_vuelo | estado.vuelos_coincidentes]
+        nuevo_estado = %{estado | vuelos_coincidentes: vuelos_actualizados}
+        {:reply, :ok, nuevo_estado}
+
+      {:error, motivo} ->
+        {:reply, {:error, motivo}, estado}
+    end
   end
 
   def handle_call(:obtener_vuelos_coincidentes, _from, estado) do

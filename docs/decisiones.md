@@ -278,3 +278,120 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Opciones consideradas:** dejarlo así; agregar una función de API en `Vuelo`.
 - **Elegida:** `Vuelo.obtener_datos/1`, que recibe el `vuelo_id` y busca el proceso con `:via`, igual que `Usuario`. La fachada e `InteresVuelo` la usan; el escaneo de `InteresVuelo` pasa a obtener ids del registry en vez de pids. La convención quedó escrita en `AGENTS.md` ("Convención de procesos").
 - **Motivo:** "Así queda todo igual y no tenemos distintas convenciones."
+
+## 2026-11-03 — Librería de mail: Swoosh con adapter SMTP
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** avisar por mail cuando un vuelo coincide con un interés, usando una casilla que ya tienen.
+- **Opciones consideradas:** `gen_smtp` solo; Swoosh con `Swoosh.Adapters.SMTP`; Swoosh con `Swoosh.Adapters.Mua`; Bamboo con `bamboo_smtp`; Bamboo con `bamboo_mua`; `Mua` y `mail` sin Swoosh ni Bamboo; Mailman.
+- **Elegida:** Swoosh con `Swoosh.Adapters.SMTP` (dependencia `gen_smtp`).
+- **Motivo:** pendiente.
+
+## 2026-11-03 — El Usuario encarga el mail y no espera al SMTP
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** el aviso no puede bloquear al `Usuario` ni al `InteresVuelo` mientras el mail sale.
+- **Opciones consideradas:** `Task.Supervisor` sin esperar; `Task.start` linkeado al `Usuario`; `Task.async` y `await` adentro del `call`; un `GenServer` enviador con `cast`.
+- **Elegida:** un supervisor de envíos arranca un proceso por mail. El `Usuario` lo encarga y le responde `:ok` al interés en ese momento. Ese `:ok` significa que el envío quedó encargado, no que el SMTP ya contestó.
+- **Motivo:** "el task hasta que no envie el mail no tiene que morir. si o si tiene que salir ese mail."
+
+## 2026-11-03 — Reintento: el proceso termina con error y un DynamicSupervisor lo levanta
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** el mail tiene que salir sí o sí, y un `Task.Supervisor` no reinicia a sus hijos.
+- **Opciones consideradas:** `Task.Supervisor` y el task reintenta adentro hasta el `{:ok, _}`; un proceso por mail que sale con error y un `DynamicSupervisor` con `:transient` lo levanta; reintento adentro y además `:transient` si crashea.
+- **Elegida:** la segunda. Si `deliver/1` falla, el proceso termina con error y el supervisor lo vuelve a arrancar. Si el mail sale, termina con `:normal` y no se vuelve a levantar.
+- **Motivo:** pendiente.
+
+## 2026-11-03 — Presupuesto de reinicios del supervisor de envíos
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** un `DynamicSupervisor` cuenta los reinicios de todos sus hijos juntos. Sin una espera, un SMTP caído agota el default (3 en 5 segundos) y puede tirar abajo todos los envíos.
+- **Opciones consideradas:** un solo supervisor, sin espera, 3 reinicios en 5 segundos; un solo supervisor, espera de 60 segundos y 100 reinicios en 10 segundos; un supervisor por mail, espera de 60 segundos y 10 reinicios en 1 hora.
+- **Elegida:** un solo `DynamicSupervisor`. Después de un `{:error, _}`, el proceso espera 60 segundos y recién ahí sale con error. Presupuesto: 100 reinicios en 10 segundos.
+- **Motivo:** pendiente.
+
+## 2026-11-03 — El envío es un Task
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** el hijo del supervisor tiene que arrancar con los datos del mail en el child spec, y declarar `restart: :transient` (el default de un `GenServer` es `:permanent` y el de un `Task` es `:temporary`).
+- **Opciones consideradas:** un `GenServer`; un `Task` colgado del `DynamicSupervisor`.
+- **Elegida:** un `Task`, con `restart: :transient` escrito en el child spec.
+- **Motivo:** pendiente.
+
+## 2026-11-03 — El supervisor de envíos cuelga de la raíz
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** si el presupuesto de reinicios se pasa, el supervisor de envíos se muere y el padre decide a quién más reinicia.
+- **Opciones consideradas:** hijo de la raíz, antes del `Endpoint`; adentro de `InteresVueloRootSupervisor`; pasar la raíz a `:rest_for_one`.
+- **Elegida:** hijo de la raíz `:one_for_one`, antes del `Endpoint`. Si se cae, se pierden los envíos en curso y el resto del sistema sigue.
+- **Motivo:** pendiente.
+
+## 2026-11-03 — Módulos del envío
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** nombrar el supervisor y decir dónde vive la función que corre el `Task`.
+- **Opciones consideradas:** solo `AlwaysThursday.EnvioMail.EnvioMailSupervisor` con el `Task` en el mismo módulo; ese supervisor más `AlwaysThursday.EnvioMail.EnvioMail`; `AlwaysThursday.SupervisorEnviosMail` con el `Task` en el mismo módulo.
+- **Elegida:** `AlwaysThursday.EnvioMail.EnvioMailSupervisor` (`start_envio/1`) y `AlwaysThursday.EnvioMail.EnvioMail`.
+- **Motivo:** pendiente.
+
+## 2026-11-03 — Texto del mail
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** qué ve la persona cuando un vuelo coincide con su interés.
+- **Opciones consideradas:** texto con origen, destino, fecha de salida, hora de salida y nombre; texto con todos los campos del vuelo; texto y HTML.
+- **Elegida:** solo texto. Asunto: `Apareció un vuelo que coincide con tu interés`. Cuerpo, una línea por dato, en ISO: origen, destino, fecha de salida, hora de salida y `vuelo_nombre`.
+- **Motivo:** pendiente.
+
+## 2026-11-03 — Dónde vive la configuración SMTP
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** relay, puerto, usuario, contraseña y dirección `from` de la casilla.
+- **Opciones consideradas:** variables de entorno en `runtime.exs` para dev y prod, y `Swoosh.Adapters.Test` en test; la casilla escrita en `dev.exs`; SMTP solo en prod y `Swoosh.Adapters.Local` en dev.
+- **Elegida:** la primera. Si falta `SMTP_RELAY`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` o `SMTP_FROM`, la app no arranca. Autenticación `auth: :always`.
+- **Motivo:** pendiente.
+
+## 2026-11-03 — Cifrado SMTP
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** el puerto no dice si la conexión es STARTTLS o SSL implícito.
+- **Opciones consideradas:** variable `SMTP_TLS` con `starttls` o `ssl`; STARTTLS fijo; SSL fijo.
+- **Elegida:** `SMTP_TLS`, obligatoria. `starttls` es `tls: :always` y `ssl: false`. `ssl` es `ssl: true`. Si falta o tiene otro valor, la app no arranca.
+- **Motivo:** pendiente.
+
+## 2026-11-03 — Argumentos de `start_envio/1`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** el `Task` solo puede usar lo que viaja en el child spec, también en el restart.
+- **Opciones consideradas:** solo los campos del mail más `mail_usuario`; `mail_usuario` y el mapa completo del vuelo.
+- **Elegida:** solo `mail_usuario`, `vuelo_nombre`, `vuelo_origen`, `vuelo_destino`, `vuelo_fecha_salida` y `vuelo_hora_salida`.
+- **Motivo:** pendiente.
+
+## 2026-11-03 — Una excepción al enviar no espera
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** `deliver/1` puede devolver `{:error, _}` o tirar una excepción. Sin la espera de 60 segundos, los reinicios pueden agotar el presupuesto de 100 en 10 segundos.
+- **Opciones consideradas:** `{:error, _}` y excepción esperan 60 segundos; solo `{:error, _}` espera y la excepción mata al `Task` al toque.
+- **Elegida:** la segunda.
+- **Motivo:** "ese caso es de los menos. No creo que pase tanto"
+
+## 2026-11-03 — Módulo mailer de Swoosh
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Grok
+- **Contexto:** el módulo que hace `deliver/1` es el que nombra la config del adapter.
+- **Opciones consideradas:** `AlwaysThursday.EnvioMail.Mailer`; `AlwaysThursday.Mailer`.
+- **Elegida:** `AlwaysThursday.EnvioMail.Mailer`.
+- **Motivo:** pendiente.

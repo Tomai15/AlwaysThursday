@@ -7,7 +7,8 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
   # Igual que en PubSubVuelosTest: rutas únicas por test para no pisarse.
   setup do
     numero_unico = System.unique_integer([:positive])
-    {:ok, usuario_id} = UsuarioSupervisor.start_usuario()
+    {:ok, usuario_id} =
+      UsuarioSupervisor.start_usuario("usuario-#{numero_unico}@test.local")
 
     %{
       numero_unico: numero_unico,
@@ -64,7 +65,8 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
   end
 
   test "obtener devuelve solo los intereses del usuario", contexto do
-    {:ok, otro_usuario_id} = UsuarioSupervisor.start_usuario()
+    {:ok, otro_usuario_id} =
+      UsuarioSupervisor.start_usuario("otro-#{System.unique_integer([:positive])}@test.local")
 
     {:ok, primer_interes_id} = agregar_interes(contexto, contexto.usuario_id)
     {:ok, segundo_interes_id} = agregar_interes(contexto, contexto.usuario_id)
@@ -102,7 +104,8 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
   end
 
   test "eliminar un interés ajeno devuelve {:error, :no_encontrado} y no lo toca", contexto do
-    {:ok, otro_usuario_id} = UsuarioSupervisor.start_usuario()
+    {:ok, otro_usuario_id} =
+      UsuarioSupervisor.start_usuario("otro-#{System.unique_integer([:positive])}@test.local")
     {:ok, interes_ajeno_id} = agregar_interes(contexto, otro_usuario_id)
     pid_interes_ajeno = pid_interes(interes_ajeno_id)
 

@@ -27,7 +27,9 @@ defmodule AlwaysThursday.MixProject do
       {:phoenix_pubsub, "~> 2.1"},
       {:phoenix, "~> 1.8"},
       {:bandit, "~> 1.5"},
-      {:uniq, "~> 0.6"}
+      {:uniq, "~> 0.6"},
+      {:swoosh, "~> 1.29"},
+      {:gen_smtp, "~> 1.2"}
       # {:dep_from_hexpm, "~> 0.3.0"},
       # {:dep_from_git, git: "https://github.com/elixir-lang/my_dep.git", tag: "0.1.0"}
     ]

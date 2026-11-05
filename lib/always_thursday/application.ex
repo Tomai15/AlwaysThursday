@@ -15,6 +15,7 @@ defmodule AlwaysThursday.Application do
       {Registry, keys: :unique, name: AlwaysThursday.UsuarioRegistry},
       {AlwaysThursday.Usuario.UsuarioSupervisor, []},
       {AlwaysThursday.InteresVuelo.InteresVueloRootSupervisor, []},
+      {AlwaysThursday.EnvioMail.EnvioMailSupervisor, []},
       # Último: cuando empieza a aceptar requests, el resto del sistema ya está levantado
       AlwaysThursdayWeb.Endpoint
     ]

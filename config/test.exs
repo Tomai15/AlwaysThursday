@@ -7,3 +7,8 @@ config :always_thursday, AlwaysThursdayWeb.Endpoint,
   server: false
 
 config :phoenix, :plug_init_mode, :runtime
+
+# En test no se abre una conexión SMTP. El mail queda en memoria para los asserts.
+config :always_thursday, AlwaysThursday.EnvioMail.Mailer, adapter: Swoosh.Adapters.Test
+
+config :always_thursday, :smtp_from, "test@always-thursday.local"

@@ -247,7 +247,12 @@ condicion.()     # ejecuta la función guardada en `condicion`
 - `Enum.reduce(lista, inicial, fn elemento, acumulado -> ... end)`: recorre la lista llevando un
   valor acumulado. En `InteresVuelo` el acumulado es el estado, que se va actualizando vuelo a vuelo.
 - `Enum.sort(lista)`: ordena.
+- `Enum.join(lista, "\n")`: un solo string, con ese separador entre elementos. En `EnvioMail` arma el cuerpo del mail.
 - `length(lista)`: cantidad de elementos.
+
+### Pegar listas: `++`
+`lista1 ++ lista2` devuelve una lista nueva con los elementos de las dos, en ese orden.
+En `config/runtime.exs` se le suman las opciones de cifrado (`tls` o `ssl`) a la config SMTP.
 
 ---
 
@@ -275,6 +280,35 @@ Está comentado paso a paso en `Usuario.handle_call(:obtener_intereses_vuelos, �
 ### `:sys.get_state(pid)`, `:crypto`, …
 Un módulo que empieza con `:` es un módulo de **Erlang** (`:sys`, `:crypto`). Se llaman igual que
 los de Elixir.
+
+### `Task.start_link(fn -> … end)`, `Process.sleep/1` y `exit/1`
+`Task.start_link/1` arranca un proceso que corre esa función y queda linkeado a quien lo llamó.
+Cuando la función termina, el proceso sale con `:normal`. `Process.sleep(60 * 1000)` frena ese
+proceso 60 segundos. `exit(motivo)` lo termina en el momento con ese motivo: si el motivo no es
+`:normal`, `:shutdown` ni `{:shutdown, _}`, un supervisor con `restart: :transient` lo vuelve a
+levantar.
+
+```elixir
+Task.start_link(fn ->
+  enviar(datos_envio)
+end)
+
+Process.sleep(@espera_antes_de_reintentar_ms)
+exit({:error_al_enviar, motivo})
+```
+
+### Child spec: `%{id:, start:, restart:}`
+El mapa que recibe `DynamicSupervisor.start_child/2`. `start` es `{módulo, función, argumentos}`:
+en un restart el supervisor llama esa función con esos argumentos. `restart: :transient` lo
+vuelve a levantar solo si terminó mal.
+
+```elixir
+%{
+  id: EnvioMail,
+  start: {EnvioMail, :start_link, [datos_envio]},
+  restart: :transient
+}
+```
 
 ---
 

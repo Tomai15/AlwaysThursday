@@ -8,7 +8,8 @@ defmodule AlwaysThursday.PubSubVuelosTest do
   # La app ya levanta el árbol completo; cada test usa rutas únicas para no pisarse.
   setup do
     numero_unico = System.unique_integer([:positive])
-    {:ok, usuario_id} = UsuarioSupervisor.start_usuario()
+    {:ok, usuario_id} =
+      UsuarioSupervisor.start_usuario("usuario-#{numero_unico}@test.local")
 
     %{
       numero_unico: numero_unico,
