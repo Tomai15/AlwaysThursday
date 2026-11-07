@@ -6,11 +6,19 @@ defmodule AlwaysThursday.Usuario.Usuario do
   También es quien se comunica con la persona: arma los mails (vuelo coincidente, compra
   confirmada, reserva cancelada) y los encarga a `EnvioMailSupervisor`, y guarda un registro de
   cada aviso en su estado.
+
+  Tiene un gemelo, `AlwaysThursday.Usuario.UsuarioRespaldo`, con una copia de su estado completo.
+  Si el usuario crashea, al volver recupera el estado de ahí.
   """
   use GenServer
 
   alias AlwaysThursday.EnvioMail.EnvioMailSupervisor
   alias AlwaysThursday.InteresVuelo.InteresVueloSupervisor
+  alias AlwaysThursday.Usuario.UsuarioRespaldo
+  alias AlwaysThursday.Usuario.UsuarioRespaldoSupervisor
+
+  # Espera entre intentos si el Registry o el supervisor de respaldos se están reiniciando.
+  @espera_entre_intentos_respaldo_ms 100
 
   def start_link({usuario_id, mail_usuario}) do
     GenServer.start_link(__MODULE__, {usuario_id, mail_usuario},
@@ -19,15 +27,26 @@ defmodule AlwaysThursday.Usuario.Usuario do
   end
 
   def init({usuario_id, mail_usuario}) do
-    estado_inicial = %{
-      usuario_id: usuario_id,
-      mail_usuario: mail_usuario,
-      vuelos_coincidentes: [],
-      compras_confirmadas: [],
-      reservas_canceladas: []
-    }
+    case buscar_respaldo(usuario_id) do
+      # Ya tenía respaldo: el usuario se cayó y el supervisor lo volvió a levantar.
+      {:ok, pid_respaldo} ->
+        estado_restaurado = UsuarioRespaldo.obtener_estado(usuario_id)
+        Process.monitor(pid_respaldo)
+        {:ok, estado_restaurado}
 
-    {:ok, estado_inicial}
+      # Usuario nuevo, o se perdieron usuario y respaldo a la vez: arranca de cero.
+      :sin_respaldo ->
+        estado_inicial = %{
+          usuario_id: usuario_id,
+          mail_usuario: mail_usuario,
+          vuelos_coincidentes: [],
+          compras_confirmadas: [],
+          reservas_canceladas: []
+        }
+
+        crear_respaldo(estado_inicial)
+        {:ok, estado_inicial}
+    end
   end
 
   # Devuelve {:ok, interes_vuelo_id}; el id lo genera el Usuario.
@@ -184,6 +203,7 @@ defmodule AlwaysThursday.Usuario.Usuario do
       {:ok, _pid_envio} ->
         vuelos_actualizados = [datos_vuelo | estado.vuelos_coincidentes]
         nuevo_estado = %{estado | vuelos_coincidentes: vuelos_actualizados}
+        UsuarioRespaldo.guardar_estado(estado.usuario_id, nuevo_estado)
         {:reply, :ok, nuevo_estado}
 
       {:error, motivo} ->
@@ -215,7 +235,9 @@ defmodule AlwaysThursday.Usuario.Usuario do
     {:ok, _pid_envio} = EnvioMailSupervisor.start_envio(mail)
 
     compras_actualizadas = [datos_compra | estado.compras_confirmadas]
-    {:noreply, %{estado | compras_confirmadas: compras_actualizadas}}
+    nuevo_estado = %{estado | compras_confirmadas: compras_actualizadas}
+    UsuarioRespaldo.guardar_estado(estado.usuario_id, nuevo_estado)
+    {:noreply, nuevo_estado}
   end
 
   def handle_cast({:notificar_reserva_cancelada, datos_cancelacion}, estado) do
@@ -236,7 +258,58 @@ defmodule AlwaysThursday.Usuario.Usuario do
     {:ok, _pid_envio} = EnvioMailSupervisor.start_envio(mail)
 
     cancelaciones_actualizadas = [datos_cancelacion | estado.reservas_canceladas]
-    {:noreply, %{estado | reservas_canceladas: cancelaciones_actualizadas}}
+    nuevo_estado = %{estado | reservas_canceladas: cancelaciones_actualizadas}
+    UsuarioRespaldo.guardar_estado(estado.usuario_id, nuevo_estado)
+    {:noreply, nuevo_estado}
+  end
+
+  # El único proceso que monitorea el Usuario es su respaldo. Si se cayó, se crea uno nuevo con el
+  # estado actual.
+  def handle_info({:DOWN, _referencia_monitor, :process, _pid_respaldo, _motivo}, estado) do
+    crear_respaldo(estado)
+    {:noreply, estado}
+  end
+
+  # ---------------------------------------------------------------------------------------------
+  # Respaldo
+  # ---------------------------------------------------------------------------------------------
+
+  # Igual que en Vuelo: si el Registry de respaldos se está reiniciando, espera y vuelve a buscar.
+  defp buscar_respaldo(usuario_id) do
+    resultado =
+      try do
+        UsuarioRespaldo.buscar(usuario_id)
+      rescue
+        ArgumentError -> :registro_no_disponible
+      end
+
+    case resultado do
+      :registro_no_disponible ->
+        Process.sleep(@espera_entre_intentos_respaldo_ms)
+        buscar_respaldo(usuario_id)
+
+      encontrado_o_no ->
+        encontrado_o_no
+    end
+  end
+
+  # Igual que en Vuelo: si el supervisor de respaldos no está, espera y reintenta, sin límite.
+  defp crear_respaldo(estado) do
+    resultado =
+      try do
+        UsuarioRespaldoSupervisor.start_respaldo(estado.usuario_id, estado)
+      catch
+        :exit, _motivo -> :supervisor_no_disponible
+      end
+
+    case resultado do
+      {:ok, pid_respaldo} ->
+        Process.monitor(pid_respaldo)
+
+      _no_se_pudo_crear ->
+        Process.sleep(@espera_entre_intentos_respaldo_ms)
+        crear_respaldo(estado)
+    end
   end
 
   # ---------------------------------------------------------------------------------------------

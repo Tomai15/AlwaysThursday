@@ -611,3 +611,102 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Opciones consideradas:** let it crash; `Logger.error` y seguir; guardar el aviso sin loguear.
 - **Elegida:** let it crash (`{:ok, _pid_envio} = EnvioMailSupervisor.start_envio(mail)`). El `Usuario` se reinicia y pierde su historial de avisos; el mail no sale.
 - **Motivo:** pendiente.
+
+## 2026-11-07 — El estado de Vuelo y Usuario sobrevive a su proceso en un Agent gemelo
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** al crashear, el supervisor relanza al `Vuelo` o al `Usuario` con sus argumentos originales: el `Vuelo` vuelve con todos los asientos, sin reservas y con la oferta desde cero (se pueden revender asientos); el `Usuario` vuelve sin vuelos coincidentes, compras ni cancelaciones. Por ahora se resuelve dentro de un solo nodo; la distribución viene después.
+- **Opciones consideradas:** dónde guardar la copia: una tabla ETS por tipo con un dueño sin lógica; un único `GenServer` guardián por tipo; un guardián por proceso (`Agent` gemelo). Qué procesos recuperan estado: solo `Vuelo`; `Vuelo` y `Usuario`; también `InteresVuelo`.
+- **Elegida:** un `Agent` gemelo por cada proceso, para `Vuelo` y `Usuario`. `InteresVuelo` no recupera estado (puede reenviar avisos tras un crash).
+- **Motivo:** pendiente.
+
+## 2026-11-07 — El Vuelo y el Usuario copian su estado completo al gemelo con cast
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** en cada cambio de estado (reserva, compra, aviso recibido) el proceso tiene que dejar la copia en su `Agent` gemelo.
+- **Opciones consideradas:** `Agent.update` (sincrónico) antes de responder; `Agent.cast` (asincrónico) y responder sin esperar.
+- **Elegida:** `Agent.cast`, mandando siempre el estado completo (no solo el cambio).
+- **Motivo:** "si no pude guardar que vendí el asiento anterior en el respaldo, cuando venda otro el respaldo lo voy a actualizar con ambas cosas."
+
+## 2026-11-07 — Los gemelos tienen supervisor propio, son temporary y los repone su proceso
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el gemelo no puede morir con su proceso, y también puede caerse; si vuelve, vuelve vacío.
+- **Opciones consideradas:** supervisor propio con gemelos `:temporary` y el proceso los monitorea y repone; supervisor propio con gemelos `:transient` (vuelven vacíos hasta la próxima escritura); gemelo y proceso linkeados.
+- **Elegida:** `DynamicSupervisor` propio para los gemelos, con `restart: :temporary`. El `Vuelo`/`Usuario` monitorea a su gemelo y, ante el `:DOWN`, crea uno nuevo con su estado actual.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Módulos y Registry propios para los gemelos
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** por la convención de API del cliente, el `Agent` gemelo necesita un módulo con su API y un nombre para encontrarlo por id.
+- **Opciones consideradas:** módulos `VueloRespaldo` y `UsuarioRespaldo` con un Registry propio cada uno; los mismos módulos registrados en el Registry de su proceso con clave `{:respaldo, id}`.
+- **Elegida:** `AlwaysThursday.VueloRespaldo` y `AlwaysThursday.Usuario.UsuarioRespaldo`, con `VueloRespaldoRegistry` y `UsuarioRespaldoRegistry`.
+- **Motivo:** "es un quilombo pero me parece que es mejor separar."
+
+## 2026-11-07 — Un vuelo restaurado vuelve a publicar
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el `Vuelo` publica en `handle_continue(:publicar)` cada vez que arranca, también al reiniciarse con su estado restaurado.
+- **Opciones consideradas:** volver a publicar; publicar solo cuando el vuelo es nuevo.
+- **Elegida:** vuelve a publicar (no cambia el código actual; los intereses deduplican por `vuelo_id`).
+- **Motivo:** pendiente.
+
+## 2026-11-07 — El Vuelo crea a su gemelo y lo termina al cerrar
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** alguien tiene que crear el gemelo (la primera vez, y de nuevo si no existe al reiniciarse) y terminarlo cuando el vuelo cierra.
+- **Opciones consideradas:** creación: el `Vuelo` en su `init` (busca su gemelo; si existe carga el estado, si no lo crea) o `start_vuelo/1` antes de crear el vuelo. Cierre: el `Vuelo` lo detiene antes de terminar con `:normal`, o el gemelo monitorea al vuelo (tendría que ser un `GenServer`).
+- **Elegida:** el `Vuelo` crea a su gemelo en el `init` y lo detiene antes de terminar con `:normal`. El `Usuario` crea el suyo igual; como nunca termina, no lo detiene.
+- **Motivo:** "el vuelo es el encargado."
+
+## 2026-11-07 — Cada Registry de respaldos va con su supervisor bajo un rest_for_one
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** hay que ubicar en el árbol `VueloRespaldoRegistry`, `VueloRespaldoSupervisor`, `UsuarioRespaldoRegistry` y `UsuarioRespaldoSupervisor`.
+- **Opciones consideradas:** hijos directos de la raíz `:one_for_one`; un supervisor intermedio por tipo con Registry y supervisor en `:rest_for_one`.
+- **Elegida:** `VueloRespaldoRootSupervisor` y `UsuarioRespaldoRootSupervisor`, cada uno con su Registry y su `DynamicSupervisor` en `:rest_for_one`.
+- **Motivo:** "no nos puede quedar inconsistente todo."
+
+## 2026-11-07 — Si el Vuelo o el Usuario no puede crear su gemelo, crashea
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** crear el gemelo (en el `init` o al reponerlo por un `:DOWN`) puede fallar, por ejemplo si el supervisor de respaldos se está reiniciando.
+- **Opciones consideradas:** let it crash; seguir sin gemelo y reintentar con `Process.send_after`.
+- **Elegida:** let it crash. Si falla al reponer, el estado vivo se pierde y el proceso vuelve como nuevo.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Si el Vuelo o el Usuario no puede crear su gemelo, espera y reintenta (reemplaza la anterior)
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** con let it crash, al caerse `VueloRespaldoSupervisor` los vuelos reciben el `:DOWN` de su respaldo antes de que el supervisor vuelva, el `start_child` falla y el vuelo vuelve de cero (sin reservas, oferta reiniciada). En la prueba pasó siempre, no como caso raro.
+- **Opciones consideradas:** let it crash (la anterior); seguir sin respaldo y reintentar con `Process.send_after`; esperar en el lugar reintentando hasta que el supervisor esté disponible.
+- **Elegida:** el proceso espera y reintenta crear su gemelo; mientras tanto no atiende reservas ni compras.
+- **Motivo:** "es un caso raro pero no podemos quedarnos sin los estados de vuelo, prefiero recuperar el estado que seguir vendiendo asientos."
+
+## 2026-11-07 — Reintento del gemelo: cada 100 ms, sin límite, también en el init
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** al esperar a que vuelva el Registry o el supervisor de respaldos hay que definir cada cuánto se reintenta, hasta cuándo, y si el `init` (que busca el respaldo en el Registry) también espera.
+- **Opciones consideradas:** intervalo de 10 ms o de 100 ms; sin límite o con límite (después crashea); esperar también en el `init` (frena al supervisor de vuelos) o solo al reponer por `:DOWN`.
+- **Elegida:** 100 ms entre intentos, sin límite, y también en el `init`. Se atrapa el `ArgumentError` de `Registry.lookup` y el exit de `start_child`.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Se asume el riesgo de que se caiga un Registry
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** en una prueba manual, matar cualquier Registry (`VueloRegistry`, `InteresVueloRegistry`, los de respaldos) con `Process.exit(pid, :kill)` tiró toda la aplicación. La causa exacta no se verificó. Un Registry no ejecuta código nuestro, las búsquedas corren en el proceso que llama y no muere cuando muere un proceso registrado; quedan como causas un bug de la librería o falta de memoria (que tira el nodo entero).
+- **Opciones consideradas:** investigar la causa y darle más tolerancia al árbol; asumir el riesgo y cubrirlo con la tolerancia a fallos entre nodos de la etapa distribuida.
+- **Elegida:** asumir el riesgo. Si pasa, se pierde la aplicación de ese nodo, igual que si se cayera el nodo.
+- **Motivo:** "es un riesgo muy bajo."

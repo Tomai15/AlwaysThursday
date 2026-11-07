@@ -7,15 +7,24 @@ defmodule AlwaysThursday.Vuelo do
 
   Se cierra cuando vence la oferta o cuando se venden todos los asientos: avisa a cada reserva
   sin compra que se canceló y termina con `:normal`, con lo que sale del Registry.
+
+  Tiene un gemelo, `AlwaysThursday.VueloRespaldo`, con una copia de su estado completo. Si el
+  vuelo crashea, al volver recupera el estado de ahí en vez de empezar de cero.
   """
 
   # :transient: al cerrar termina con :normal y el supervisor no lo vuelve a levantar.
-  # Si crashea, sí se levanta con los argumentos originales: oferta desde cero y sin reservas.
+  # Si crashea, sí se levanta con los argumentos originales y recupera el estado de su respaldo.
   use GenServer, restart: :transient
 
   alias AlwaysThursday.Usuario.Usuario
+  alias AlwaysThursday.VueloRespaldo
+  alias AlwaysThursday.VueloRespaldoSupervisor
 
   @tipos_de_asiento [:ventana, :pasillo, :centro]
+
+  # Si el Registry o el supervisor de respaldos se están reiniciando, el Vuelo espera esto entre
+  # intento e intento, sin límite: prefiere quedar frenado antes que perder su estado.
+  @espera_entre_intentos_respaldo_ms 100
 
   # El valor {origen, destino} en el Registry permite que un interés encuentre los vuelos
   # de su ruta sin consultar a cada proceso.
@@ -76,33 +85,49 @@ defmodule AlwaysThursday.Vuelo do
         vuelo_asiento_centro: vuelo_asiento_centro,
         vuelo_tiempo_oferta_minutos: vuelo_tiempo_oferta_minutos
       }) do
-    IO.puts("Vuelo #{vuelo_nombre} iniciado")
+    case buscar_respaldo(vuelo_id) do
+      # Ya tenía respaldo: el vuelo se cayó y el supervisor lo volvió a levantar.
+      {:ok, pid_respaldo} ->
+        estado_restaurado = VueloRespaldo.obtener_estado(vuelo_id)
+        Process.monitor(pid_respaldo)
+        IO.puts("Vuelo #{vuelo_nombre} restaurado desde su respaldo")
 
-    # Se guarda el momento de fin (UTC), no solo la duración: el timer se programa con lo que
-    # falta hasta ese momento.
-    duracion_oferta_segundos = vuelo_tiempo_oferta_minutos * 60
-    vuelo_fin_oferta = DateTime.add(DateTime.utc_now(), duracion_oferta_segundos, :second)
-    programar_fin_oferta(vuelo_fin_oferta)
+        # vuelo_fin_oferta es un momento fijo: el timer se programa con lo que falta (o vence ya).
+        programar_fin_oferta(estado_restaurado.vuelo_fin_oferta)
+        {:ok, estado_restaurado, {:continue, :publicar}}
 
-    {:ok,
-     %{
-       vuelo_id: vuelo_id,
-       vuelo_nombre: vuelo_nombre,
-       vuelo_avion: vuelo_avion,
-       vuelo_origen: vuelo_origen,
-       vuelo_destino: vuelo_destino,
-       vuelo_fecha_salida: vuelo_fecha_salida,
-       vuelo_fecha_llegada: vuelo_fecha_llegada,
-       vuelo_hora_salida: vuelo_hora_salida,
-       vuelo_hora_llegada: vuelo_hora_llegada,
-       vuelo_asiento_ventana: vuelo_asiento_ventana,
-       vuelo_asiento_pasillo: vuelo_asiento_pasillo,
-       vuelo_asiento_centro: vuelo_asiento_centro,
-       vuelo_tiempo_oferta_minutos: vuelo_tiempo_oferta_minutos,
-       vuelo_fin_oferta: vuelo_fin_oferta,
-       # usuario_id => nil (reservó y todavía no compró) o %{ventana: n, pasillo: n, centro: n}
-       reservas: %{}
-     }, {:continue, :publicar}}
+      # Vuelo nuevo, o se perdieron vuelo y respaldo a la vez: arranca de cero.
+      :sin_respaldo ->
+        IO.puts("Vuelo #{vuelo_nombre} iniciado")
+
+        # Se guarda el momento de fin (UTC), no solo la duración: el timer se programa con lo
+        # que falta hasta ese momento.
+        duracion_oferta_segundos = vuelo_tiempo_oferta_minutos * 60
+        vuelo_fin_oferta = DateTime.add(DateTime.utc_now(), duracion_oferta_segundos, :second)
+
+        estado_inicial = %{
+          vuelo_id: vuelo_id,
+          vuelo_nombre: vuelo_nombre,
+          vuelo_avion: vuelo_avion,
+          vuelo_origen: vuelo_origen,
+          vuelo_destino: vuelo_destino,
+          vuelo_fecha_salida: vuelo_fecha_salida,
+          vuelo_fecha_llegada: vuelo_fecha_llegada,
+          vuelo_hora_salida: vuelo_hora_salida,
+          vuelo_hora_llegada: vuelo_hora_llegada,
+          vuelo_asiento_ventana: vuelo_asiento_ventana,
+          vuelo_asiento_pasillo: vuelo_asiento_pasillo,
+          vuelo_asiento_centro: vuelo_asiento_centro,
+          vuelo_tiempo_oferta_minutos: vuelo_tiempo_oferta_minutos,
+          vuelo_fin_oferta: vuelo_fin_oferta,
+          # usuario_id => nil (reservó y todavía no compró) o %{ventana: n, pasillo: n, centro: n}
+          reservas: %{}
+        }
+
+        crear_respaldo(estado_inicial)
+        programar_fin_oferta(vuelo_fin_oferta)
+        {:ok, estado_inicial, {:continue, :publicar}}
+    end
   end
 
   # Se publica en handle_continue para no bloquear a quien crea el vuelo.
@@ -126,7 +151,9 @@ defmodule AlwaysThursday.Vuelo do
       {:reply, {:error, :reserva_existente}, estado}
     else
       reservas_actualizadas = Map.put(estado.reservas, usuario_id, nil)
-      {:reply, :ok, %{estado | reservas: reservas_actualizadas}}
+      estado_con_reserva = %{estado | reservas: reservas_actualizadas}
+      VueloRespaldo.guardar_estado(estado.vuelo_id, estado_con_reserva)
+      {:reply, :ok, estado_con_reserva}
     end
   end
 
@@ -154,7 +181,15 @@ defmodule AlwaysThursday.Vuelo do
   # nunca corta una compra por la mitad.
   def handle_info(:fin_oferta, estado) do
     cancelar_reservas_pendientes(estado, :vencio_oferta)
+    VueloRespaldo.detener(estado.vuelo_id)
     {:stop, :normal, estado}
+  end
+
+  # El único proceso que monitorea el Vuelo es su respaldo. Si se cayó, se crea uno nuevo con el
+  # estado actual (que es el vivo), así la copia no se pierde.
+  def handle_info({:DOWN, _referencia_monitor, :process, _pid_respaldo, _motivo}, estado) do
+    crear_respaldo(estado)
+    {:noreply, estado}
   end
 
   # ---------------------------------------------------------------------------------------------
@@ -241,11 +276,60 @@ defmodule AlwaysThursday.Vuelo do
     Usuario.notificar_compra_confirmada(usuario_id, datos_compra)
 
     if quedan_asientos?(estado_con_compra) do
+      VueloRespaldo.guardar_estado(estado.vuelo_id, estado_con_compra)
       {:reply, {:ok, asientos_asignados}, estado_con_compra}
     else
       # Cierre por completitud: se le responde al comprador y después el proceso termina.
       cancelar_reservas_pendientes(estado_con_compra, :asientos_agotados)
+      VueloRespaldo.detener(estado.vuelo_id)
       {:stop, :normal, {:ok, asientos_asignados}, estado_con_compra}
+    end
+  end
+
+  # ---------------------------------------------------------------------------------------------
+  # Respaldo
+  # ---------------------------------------------------------------------------------------------
+
+  # Devuelve {:ok, pid_respaldo} o :sin_respaldo. Si el Registry de respaldos se está reiniciando,
+  # Registry.lookup lanza un ArgumentError: se espera y se vuelve a buscar. Mientras tanto el
+  # init no termina, así que el supervisor de vuelos queda frenado.
+  defp buscar_respaldo(vuelo_id) do
+    resultado =
+      try do
+        VueloRespaldo.buscar(vuelo_id)
+      rescue
+        ArgumentError -> :registro_no_disponible
+      end
+
+    case resultado do
+      :registro_no_disponible ->
+        Process.sleep(@espera_entre_intentos_respaldo_ms)
+        buscar_respaldo(vuelo_id)
+
+      encontrado_o_no ->
+        encontrado_o_no
+    end
+  end
+
+  # Crea el gemelo con el estado actual y lo monitorea. Si el supervisor de respaldos no está (se
+  # está reiniciando), start_child hace exit: se atrapa, se espera y se reintenta, sin límite.
+  # Mientras espera, los mensajes (reservas, compras, :fin_oferta) se acumulan en el mailbox y se
+  # atienden después, en orden.
+  defp crear_respaldo(estado) do
+    resultado =
+      try do
+        VueloRespaldoSupervisor.start_respaldo(estado.vuelo_id, estado)
+      catch
+        :exit, _motivo -> :supervisor_no_disponible
+      end
+
+    case resultado do
+      {:ok, pid_respaldo} ->
+        Process.monitor(pid_respaldo)
+
+      _no_se_pudo_crear ->
+        Process.sleep(@espera_entre_intentos_respaldo_ms)
+        crear_respaldo(estado)
     end
   end
 

@@ -10,6 +10,10 @@ defmodule AlwaysThursday.Application do
     children = [
       # Starts a worker by calling: AlwaysThursday.Worker.start_link(arg)
       # {AlwaysThursday.Worker, arg}
+      # Los respaldos van antes que los procesos que respaldan: al apagar, los hijos terminan en
+      # orden inverso, así que ningún vuelo o usuario se queda sin respaldo mientras está vivo.
+      {AlwaysThursday.VueloRespaldoRootSupervisor, []},
+      {AlwaysThursday.Usuario.UsuarioRespaldoRootSupervisor, []},
       {Registry, keys: :unique, name: AlwaysThursday.VueloRegistry},
       {AlwaysThursday.Vuelo.Supervisor, []},
       {Registry, keys: :unique, name: AlwaysThursday.UsuarioRegistry},

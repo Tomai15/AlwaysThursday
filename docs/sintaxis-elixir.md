@@ -424,6 +424,55 @@ vuelve a levantar solo si terminó mal.
 }
 ```
 
+### `Agent`: un proceso que solo guarda un valor
+`Agent` es un GenServer ya armado cuyo único trabajo es guardar un estado. Se le pasan funciones
+anónimas que **corren dentro del Agent**: `Agent.start_link(fn -> valor_inicial end, name: …)`
+lo crea, `Agent.get(agent, fn estado -> lo_que_devuelvo end)` lee (es un call) y
+`Agent.cast(agent, fn estado_anterior -> estado_nuevo end)` lo reemplaza sin esperar (es un cast).
+`use Agent, restart: :temporary` arma su child spec, igual que `use GenServer`. Así son los
+respaldos (`VueloRespaldo`, `UsuarioRespaldo`):
+
+```elixir
+Agent.cast(
+  {:via, Registry, {AlwaysThursday.VueloRespaldoRegistry, vuelo_id}},
+  fn _estado_anterior -> estado_vuelo end
+)
+```
+
+`restart: :temporary` significa que el supervisor nunca lo vuelve a levantar, termine como termine.
+
+### `Process.monitor/1` y el mensaje `:DOWN`
+`Process.monitor(pid)` hace que, cuando ese proceso termine (por lo que sea), al que monitorea le
+llegue el mensaje `{:DOWN, referencia, :process, pid, motivo}`. A diferencia de un link, el que
+monitorea no muere: solo se entera. El `Vuelo` monitorea a su respaldo y lo repone al recibirlo:
+
+```elixir
+def handle_info({:DOWN, _referencia_monitor, :process, _pid_respaldo, _motivo}, estado) do
+  crear_respaldo(estado)
+  {:noreply, estado}
+end
+```
+
+### `try … rescue` y `try … catch :exit`
+Casi siempre dejamos que el proceso crashee, pero cuando hay que esperar en vez de caerse se atrapa
+el error. `rescue` atrapa excepciones lanzadas con `raise` (como el `ArgumentError` de
+`Registry.lookup` cuando el Registry no existe); `catch :exit, motivo` atrapa los **exits**, como el
+que hace un `GenServer.call` a un proceso que no está. El valor del `try` es el del bloque que haya
+corrido:
+
+```elixir
+resultado =
+  try do
+    VueloRespaldoSupervisor.start_respaldo(estado.vuelo_id, estado)
+  catch
+    :exit, _motivo -> :supervisor_no_disponible
+  end
+```
+
+### `DynamicSupervisor.terminate_child/2`
+Termina a un hijo del supervisor (sin que lo vuelva a levantar) a partir de su pid. Devuelve `:ok`
+o `{:error, :not_found}` si ese pid ya no es hijo suyo. Lo usa `VueloRespaldo.detener/1`.
+
 ---
 
 ## 7. Phoenix: Router y Endpoint
