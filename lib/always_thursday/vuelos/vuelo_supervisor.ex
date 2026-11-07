@@ -26,7 +26,8 @@ defmodule AlwaysThursday.Vuelo.Supervisor do
         vuelo_hora_llegada: vuelo_hora_llegada,
         vuelo_asiento_ventana: vuelo_asiento_ventana,
         vuelo_asiento_pasillo: vuelo_asiento_pasillo,
-        vuelo_asiento_centro: vuelo_asiento_centro
+        vuelo_asiento_centro: vuelo_asiento_centro,
+        vuelo_tiempo_oferta_minutos: vuelo_tiempo_oferta_minutos
       }) do
     vuelo_id = Uniq.UUID.uuid7()
 
@@ -42,7 +43,8 @@ defmodule AlwaysThursday.Vuelo.Supervisor do
       vuelo_hora_llegada: vuelo_hora_llegada,
       vuelo_asiento_ventana: vuelo_asiento_ventana,
       vuelo_asiento_pasillo: vuelo_asiento_pasillo,
-      vuelo_asiento_centro: vuelo_asiento_centro
+      vuelo_asiento_centro: vuelo_asiento_centro,
+      vuelo_tiempo_oferta_minutos: vuelo_tiempo_oferta_minutos
     }
 
     case DynamicSupervisor.start_child(__MODULE__, {AlwaysThursday.Vuelo, datos_vuelo}) do

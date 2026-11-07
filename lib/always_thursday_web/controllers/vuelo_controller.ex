@@ -3,7 +3,7 @@ defmodule AlwaysThursdayWeb.VueloController do
   Endpoints de vuelos:
 
     * `POST /api/vuelos` crea un vuelo. Responde 201 con el vuelo creado, o 400 con todos los errores.
-    * `GET /api/vuelos/:vuelo_id` devuelve un vuelo. Si no existe, 500 (let it crash).
+    * `GET /api/vuelos/:vuelo_id` devuelve un vuelo. Si no existe (o ya cerró), 404.
 
   Valida todo antes de llamar a la fachada, para que nada inválido llegue al sistema.
   """
@@ -14,7 +14,7 @@ defmodule AlwaysThursdayWeb.VueloController do
     case validar_vuelo(parametros) do
       {:ok, datos_vuelo} ->
         {:ok, vuelo_id} = AlwaysThursday.crear_vuelo(datos_vuelo)
-        vuelo_creado = AlwaysThursday.obtener_vuelo(vuelo_id)
+        {:ok, vuelo_creado} = AlwaysThursday.obtener_vuelo(vuelo_id)
 
         conn_con_estado = put_status(conn, 201)
         json(conn_con_estado, vuelo_a_json(vuelo_creado))
@@ -27,8 +27,14 @@ defmodule AlwaysThursdayWeb.VueloController do
 
   # GET /api/vuelos/:vuelo_id
   def obtener(conn, %{"vuelo_id" => vuelo_id}) do
-    vuelo = AlwaysThursday.obtener_vuelo(vuelo_id)
-    json(conn, vuelo_a_json(vuelo))
+    case AlwaysThursday.obtener_vuelo(vuelo_id) do
+      {:ok, vuelo} ->
+        json(conn, vuelo_a_json(vuelo))
+
+      {:error, :vuelo_inexistente} ->
+        conn_con_estado = put_status(conn, 404)
+        json(conn_con_estado, %{errors: %{vuelo_id: "no existe"}})
+    end
   end
 
   # ---------------------------------------------------------------------------------------------
@@ -54,6 +60,9 @@ defmodule AlwaysThursdayWeb.VueloController do
     {asientos_pasillo, errores} = leer_cantidad(parametros, "vuelo_asiento_pasillo", errores)
     {asientos_centro, errores} = leer_cantidad(parametros, "vuelo_asiento_centro", errores)
 
+    {tiempo_oferta_minutos, errores} =
+      leer_minutos_oferta(parametros, "vuelo_tiempo_oferta_minutos", errores)
+
     # Reglas de negocio: solo se revisan si los campos que usan se pudieron leer.
     errores = validar_origen_distinto_de_destino(origen, destino, errores)
 
@@ -78,7 +87,8 @@ defmodule AlwaysThursdayWeb.VueloController do
         vuelo_hora_llegada: hora_llegada,
         vuelo_asiento_ventana: asientos_ventana,
         vuelo_asiento_pasillo: asientos_pasillo,
-        vuelo_asiento_centro: asientos_centro
+        vuelo_asiento_centro: asientos_centro,
+        vuelo_tiempo_oferta_minutos: tiempo_oferta_minutos
       }
 
       {:ok, datos_vuelo}
@@ -152,6 +162,21 @@ defmodule AlwaysThursdayWeb.VueloController do
     end
   end
 
+  defp leer_minutos_oferta(parametros, nombre_campo, errores) do
+    case Map.fetch(parametros, nombre_campo) do
+      {:ok, valor} ->
+        if is_integer(valor) and valor >= 1 do
+          {valor, errores}
+        else
+          {nil,
+           Map.put(errores, nombre_campo, "tiene que ser un número entero mayor o igual a 1")}
+        end
+
+      :error ->
+        {nil, Map.put(errores, nombre_campo, "es obligatorio")}
+    end
+  end
+
   defp validar_origen_distinto_de_destino(origen, destino, errores) do
     if origen != nil and destino != nil and origen == destino do
       Map.put(errores, "vuelo_destino", "tiene que ser distinto de vuelo_origen")
@@ -190,6 +215,7 @@ defmodule AlwaysThursdayWeb.VueloController do
   # ---------------------------------------------------------------------------------------------
 
   # Pasa fechas y horas a texto ISO. Está duplicada en UsuarioController (vuelos coincidentes).
+  # Los vuelo_asiento_* son los asientos disponibles.
   defp vuelo_a_json(vuelo) do
     %{
       vuelo_id: vuelo.vuelo_id,
@@ -203,7 +229,9 @@ defmodule AlwaysThursdayWeb.VueloController do
       vuelo_hora_llegada: Time.to_iso8601(vuelo.vuelo_hora_llegada),
       vuelo_asiento_ventana: vuelo.vuelo_asiento_ventana,
       vuelo_asiento_pasillo: vuelo.vuelo_asiento_pasillo,
-      vuelo_asiento_centro: vuelo.vuelo_asiento_centro
+      vuelo_asiento_centro: vuelo.vuelo_asiento_centro,
+      vuelo_tiempo_oferta_minutos: vuelo.vuelo_tiempo_oferta_minutos,
+      vuelo_fin_oferta: DateTime.to_iso8601(vuelo.vuelo_fin_oferta)
     }
   end
 end

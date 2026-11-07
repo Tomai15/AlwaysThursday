@@ -28,18 +28,24 @@ defmodule AlwaysThursdayWeb.ApiTest do
       "vuelo_hora_llegada" => "14:00:00",
       "vuelo_asiento_ventana" => 10,
       "vuelo_asiento_pasillo" => 10,
-      "vuelo_asiento_centro" => 10
+      "vuelo_asiento_centro" => 10,
+      "vuelo_tiempo_oferta_minutos" => 30
     }
   end
 
+  # Un mail distinto por usuario, igual que las rutas, para no pisarse con otros tests.
+  defp datos_usuario_validos() do
+    %{"mail_usuario" => "usuario-#{System.unique_integer([:positive])}@test.local"}
+  end
+
   defp crear_usuario() do
-    respuesta = post(build_conn(), "/api/usuarios")
+    respuesta = post(build_conn(), "/api/usuarios", datos_usuario_validos())
     cuerpo = json_response(respuesta, 201)
     cuerpo["usuario_id"]
   end
 
   test "POST /api/usuarios crea un usuario y devuelve su id" do
-    respuesta = post(build_conn(), "/api/usuarios")
+    respuesta = post(build_conn(), "/api/usuarios", datos_usuario_validos())
     cuerpo = json_response(respuesta, 201)
 
     assert is_binary(cuerpo["usuario_id"])

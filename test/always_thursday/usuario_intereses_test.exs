@@ -7,6 +7,7 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
   # Igual que en PubSubVuelosTest: rutas únicas por test para no pisarse.
   setup do
     numero_unico = System.unique_integer([:positive])
+
     {:ok, usuario_id} =
       UsuarioSupervisor.start_usuario("usuario-#{numero_unico}@test.local")
 
@@ -106,6 +107,7 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
   test "eliminar un interés ajeno devuelve {:error, :no_encontrado} y no lo toca", contexto do
     {:ok, otro_usuario_id} =
       UsuarioSupervisor.start_usuario("otro-#{System.unique_integer([:positive])}@test.local")
+
     {:ok, interes_ajeno_id} = agregar_interes(contexto, otro_usuario_id)
     pid_interes_ajeno = pid_interes(interes_ajeno_id)
 
@@ -134,12 +136,13 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
         vuelo_hora_llegada: ~T[22:00:00],
         vuelo_asiento_ventana: 10,
         vuelo_asiento_pasillo: 10,
-        vuelo_asiento_centro: 10
+        vuelo_asiento_centro: 10,
+        vuelo_tiempo_oferta_minutos: 30
       })
 
     # El call al vuelo vuelve después de su handle_continue (el broadcast ya se hizo), y
     # :sys.get_state se encola detrás del mensaje que recibió el interés.
-    AlwaysThursday.obtener_vuelo(vuelo_id)
+    {:ok, _vuelo} = AlwaysThursday.obtener_vuelo(vuelo_id)
     :sys.get_state(pid_interes(interes_vuelo_id))
 
     vuelos_coincidentes = Usuario.obtener_vuelos_coincidentes(contexto.usuario_id)

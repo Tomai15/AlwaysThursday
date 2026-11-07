@@ -2,6 +2,10 @@ defmodule AlwaysThursday.Usuario.Usuario do
   @moduledoc """
   Proceso de un usuario. Crea, lista y elimina sus intereses de vuelo, y guarda los vuelos
   coincidentes que le avisan esos intereses.
+
+  También es quien se comunica con la persona: arma los mails (vuelo coincidente, compra
+  confirmada, reserva cancelada) y los encarga a `EnvioMailSupervisor`, y guarda un registro de
+  cada aviso en su estado.
   """
   use GenServer
 
@@ -18,7 +22,9 @@ defmodule AlwaysThursday.Usuario.Usuario do
     estado_inicial = %{
       usuario_id: usuario_id,
       mail_usuario: mail_usuario,
-      vuelos_coincidentes: []
+      vuelos_coincidentes: [],
+      compras_confirmadas: [],
+      reservas_canceladas: []
     }
 
     {:ok, estado_inicial}
@@ -76,6 +82,27 @@ defmodule AlwaysThursday.Usuario.Usuario do
     GenServer.call(
       {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
       :obtener_vuelos_coincidentes
+    )
+  end
+
+  # Es un cast: el Vuelo no espera ni depende del Usuario. Si el usuario no existe, el mensaje se
+  # pierde sin aviso.
+  # datos_compra: vuelo_nombre, vuelo_origen, vuelo_destino, vuelo_fecha_salida,
+  # vuelo_hora_salida y asientos_asignados (%{ventana: n, pasillo: n, centro: n}).
+  def notificar_compra_confirmada(usuario_id, datos_compra) do
+    GenServer.cast(
+      {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
+      {:notificar_compra_confirmada, datos_compra}
+    )
+  end
+
+  # Es un cast, igual que notificar_compra_confirmada/2.
+  # datos_cancelacion: vuelo_nombre, vuelo_origen, vuelo_destino, vuelo_fecha_salida,
+  # vuelo_hora_salida y motivo_cancelacion (:vencio_oferta o :asientos_agotados).
+  def notificar_reserva_cancelada(usuario_id, datos_cancelacion) do
+    GenServer.cast(
+      {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
+      {:notificar_reserva_cancelada, datos_cancelacion}
     )
   end
 
@@ -139,17 +166,21 @@ defmodule AlwaysThursday.Usuario.Usuario do
   end
 
   def handle_call({:notificar_vuelo_coincidente, datos_vuelo}, _from, estado) do
-    datos_envio = %{
-      mail_usuario: estado.mail_usuario,
-      vuelo_nombre: datos_vuelo.vuelo_nombre,
-      vuelo_origen: datos_vuelo.vuelo_origen,
-      vuelo_destino: datos_vuelo.vuelo_destino,
-      vuelo_fecha_salida: datos_vuelo.vuelo_fecha_salida,
-      vuelo_hora_salida: datos_vuelo.vuelo_hora_salida
-    }
+    mail =
+      armar_mail(
+        estado.mail_usuario,
+        "Apareció un vuelo que coincide con tu interés",
+        [
+          "Origen: #{datos_vuelo.vuelo_origen}",
+          "Destino: #{datos_vuelo.vuelo_destino}",
+          "Fecha de salida: #{Date.to_iso8601(datos_vuelo.vuelo_fecha_salida)}",
+          "Hora de salida: #{Time.to_iso8601(datos_vuelo.vuelo_hora_salida)}",
+          "Vuelo: #{datos_vuelo.vuelo_nombre}"
+        ]
+      )
 
     # Primero se encarga el Task. El :ok de este call significa eso, no que el SMTP ya haya contestado.
-    case EnvioMailSupervisor.start_envio(datos_envio) do
+    case EnvioMailSupervisor.start_envio(mail) do
       {:ok, _pid_envio} ->
         vuelos_actualizados = [datos_vuelo | estado.vuelos_coincidentes]
         nuevo_estado = %{estado | vuelos_coincidentes: vuelos_actualizados}
@@ -162,5 +193,74 @@ defmodule AlwaysThursday.Usuario.Usuario do
 
   def handle_call(:obtener_vuelos_coincidentes, _from, estado) do
     {:reply, estado.vuelos_coincidentes, estado}
+  end
+
+  def handle_cast({:notificar_compra_confirmada, datos_compra}, estado) do
+    asientos = datos_compra.asientos_asignados
+
+    mail =
+      armar_mail(
+        estado.mail_usuario,
+        "Compra confirmada: vuelo #{datos_compra.vuelo_nombre}",
+        lineas_datos_vuelo(datos_compra) ++
+          [
+            "Ventana: #{asientos.ventana}",
+            "Pasillo: #{asientos.pasillo}",
+            "Centro: #{asientos.centro}"
+          ]
+      )
+
+    # Let it crash: si no se pudo encargar el mail, no hay a quién responderle (es un cast).
+    # El Usuario se reinicia y pierde su historial de avisos.
+    {:ok, _pid_envio} = EnvioMailSupervisor.start_envio(mail)
+
+    compras_actualizadas = [datos_compra | estado.compras_confirmadas]
+    {:noreply, %{estado | compras_confirmadas: compras_actualizadas}}
+  end
+
+  def handle_cast({:notificar_reserva_cancelada, datos_cancelacion}, estado) do
+    texto_motivo =
+      case datos_cancelacion.motivo_cancelacion do
+        :vencio_oferta -> "Venció el tiempo de oferta"
+        :asientos_agotados -> "Se vendieron todos los asientos"
+      end
+
+    mail =
+      armar_mail(
+        estado.mail_usuario,
+        "Tu reserva fue cancelada: vuelo #{datos_cancelacion.vuelo_nombre}",
+        ["Motivo: #{texto_motivo}"] ++ lineas_datos_vuelo(datos_cancelacion)
+      )
+
+    # Let it crash, igual que en la compra confirmada.
+    {:ok, _pid_envio} = EnvioMailSupervisor.start_envio(mail)
+
+    cancelaciones_actualizadas = [datos_cancelacion | estado.reservas_canceladas]
+    {:noreply, %{estado | reservas_canceladas: cancelaciones_actualizadas}}
+  end
+
+  # ---------------------------------------------------------------------------------------------
+  # Armado de mails (solo texto, una línea por dato, fechas y horas en ISO)
+  # ---------------------------------------------------------------------------------------------
+
+  defp lineas_datos_vuelo(datos) do
+    [
+      "Vuelo: #{datos.vuelo_nombre}",
+      "Origen: #{datos.vuelo_origen}",
+      "Destino: #{datos.vuelo_destino}",
+      "Fecha de salida: #{Date.to_iso8601(datos.vuelo_fecha_salida)}",
+      "Hora de salida: #{Time.to_iso8601(datos.vuelo_hora_salida)}"
+    ]
+  end
+
+  defp armar_mail(mail_destino, asunto, lineas_cuerpo) do
+    direccion_desde = Application.fetch_env!(:always_thursday, :smtp_from)
+    cuerpo = Enum.join(lineas_cuerpo, "\n")
+
+    mail = Swoosh.Email.new()
+    mail_con_from = Swoosh.Email.from(mail, direccion_desde)
+    mail_con_to = Swoosh.Email.to(mail_con_from, mail_destino)
+    mail_con_asunto = Swoosh.Email.subject(mail_con_to, asunto)
+    Swoosh.Email.text_body(mail_con_asunto, cuerpo)
   end
 end

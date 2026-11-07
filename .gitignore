@@ -22,3 +22,6 @@ erl_crash.dump
 # Ignore package tarball (built via "mix hex.build").
 always_thursday-*.tar
 
+
+# Variables de entorno locales (casilla SMTP). Copiar .env.example a .env y completar.
+.env

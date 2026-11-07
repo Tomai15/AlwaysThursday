@@ -8,6 +8,7 @@ defmodule AlwaysThursday.PubSubVuelosTest do
   # La app ya levanta el árbol completo; cada test usa rutas únicas para no pisarse.
   setup do
     numero_unico = System.unique_integer([:positive])
+
     {:ok, usuario_id} =
       UsuarioSupervisor.start_usuario("usuario-#{numero_unico}@test.local")
 
@@ -40,11 +41,13 @@ defmodule AlwaysThursday.PubSubVuelosTest do
         vuelo_hora_llegada: ~T[22:00:00],
         vuelo_asiento_ventana: 10,
         vuelo_asiento_pasillo: 10,
-        vuelo_asiento_centro: 10
+        vuelo_asiento_centro: 10,
+        vuelo_tiempo_oferta_minutos: 30
       })
 
     # El call se atiende después del handle_continue: cuando vuelve, el broadcast ya se hizo.
-    AlwaysThursday.obtener_vuelo(vuelo_id)
+    {:ok, vuelo} = AlwaysThursday.obtener_vuelo(vuelo_id)
+    vuelo
   end
 
   defp crear_interes(contexto, fecha, mes) do

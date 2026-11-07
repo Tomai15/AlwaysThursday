@@ -58,6 +58,25 @@ defp fecha_a_texto(fecha), do: Date.to_iso8601(fecha)     # cualquier otra cosa
 
 Así están escritos también los `handle_call` de los GenServer: una cláusula por cada mensaje.
 
+**Recursión**: una función que se llama a sí misma, con una cláusula que corta. En `Vuelo`,
+`asignar_cualquiera/3` asigna un asiento y se vuelve a llamar con uno menos; cuando llega a 0 usa
+la primera cláusula y termina:
+
+```elixir
+defp asignar_cualquiera(0, _asientos_disponibles, asientos_asignados) do
+  {:ok, asientos_asignados}
+end
+
+defp asignar_cualquiera(cantidad_restante, asientos_disponibles, asientos_asignados) do
+  # ... elige un tipo al azar y actualiza los mapas ...
+  asignar_cualquiera(cantidad_restante - 1, disponibles_actualizados, asignados_actualizados)
+end
+```
+
+### Nombres que terminan en `?`
+Por convención, una función que devuelve `true` o `false` termina en `?`: `vuelo_existe?/1` en la
+fachada, `quedan_asientos?/1` en `Vuelo`, `Map.has_key?/2`. El `?` es parte del nombre, no un operador.
+
 ### Aridad: `nombre/2`
 En la documentación las funciones se nombran con su cantidad de parámetros: `agregar_interes/2` es
 la función `agregar_interes` que recibe 2 parámetros. `crear_usuario/0` no recibe ninguno.
@@ -77,7 +96,8 @@ Es el nombre del módulo actual. En `UsuarioSupervisor`, `__MODULE__` es
 - `@spec` declara los tipos de una función (documentación; no se chequea al ejecutar).
 - `@nombre valor` con un nombre propio es una **constante del módulo**. En los tests de la API,
   `@endpoint AlwaysThursdayWeb.Endpoint` le dice a `Phoenix.ConnTest` a qué Endpoint mandar los
-  requests.
+  requests. En `Vuelo`, `@tipos_de_asiento [:ventana, :pasillo, :centro]` es la lista de tipos que
+  recorren las funciones de compra.
 
 ### `use`, `alias`, `import`
 - `use GenServer` / `use Phoenix.Controller, formats: [:json]`: "trae" comportamiento de otro
@@ -115,6 +135,20 @@ Map.fetch(parametros, "vuelo_nombre")      # {:ok, valor} o :error si no existe
 Map.put(errores, "vuelo_nombre", "...")    # devuelve un mapa NUEVO con la clave agregada
 %{estado | vuelos_coincidentes: nuevos}    # devuelve un mapa NUEVO con una clave existente cambiada
 map_size(errores)                          # cantidad de claves
+Map.fetch!(pedido_asientos, :ventana)      # el valor, o falla si la clave no existe
+Map.has_key?(estado.reservas, usuario_id)  # true o false
+Map.take(estado, [:vuelo_id, :vuelo_nombre]) # mapa NUEVO solo con esas claves
+Map.delete(estado, :reservas)              # mapa NUEVO sin esa clave
+Map.update!(disponibles, :ventana, fn cantidad -> cantidad - 1 end) # cambia una clave con una función
+```
+
+`Map.new(lista, fn elemento -> {clave, valor} end)` arma un mapa a partir de una lista: la función
+devuelve el par de cada elemento. En `Vuelo.asignar_asientos/2`:
+
+```elixir
+Map.new(@tipos_de_asiento, fn tipo ->
+  {tipo, Map.fetch!(asientos_disponibles, tipo) - Map.fetch!(pedido_asientos, tipo)}
+end)
 ```
 
 **Los datos son inmutables**: `Map.put` no modifica `errores`, devuelve otro mapa. Por eso se escribe
@@ -247,8 +281,49 @@ condicion.()     # ejecuta la función guardada en `condicion`
 - `Enum.reduce(lista, inicial, fn elemento, acumulado -> ... end)`: recorre la lista llevando un
   valor acumulado. En `InteresVuelo` el acumulado es el estado, que se va actualizando vuelo a vuelo.
 - `Enum.sort(lista)`: ordena.
-- `Enum.join(lista, "\n")`: un solo string, con ese separador entre elementos. En `EnvioMail` arma el cuerpo del mail.
+- `Enum.join(lista, "\n")`: un solo string, con ese separador entre elementos. En `Usuario` arma el cuerpo de los mails.
+- `Enum.filter(lista, fn x -> ... end)`: lista nueva solo con los elementos para los que la función da `true`.
+- `Enum.random(lista)`: un elemento al azar. En `Vuelo` elige el tipo de asiento para "cualquiera".
+- `Enum.each(lista_o_mapa, fn x -> ... end)`: hace algo con cada elemento y no arma nada nuevo
+  (devuelve `:ok`). Con un mapa, cada elemento es un par `{clave, valor}`.
 - `length(lista)`: cantidad de elementos.
+
+### Variables de entorno: `System.get_env/1`, `System.put_env/1` y `Dotenvy.source!/1`
+`System.get_env("NOMBRE")` devuelve el valor de esa variable de entorno, o `nil` si no está.
+`System.put_env(nombre, valor)` la define. `Dotenvy.source!([".env"])` (librería `dotenvy`) lee el
+archivo `.env` y devuelve sus variables en un mapa `%{"NOMBRE" => "valor"}`; si el archivo no existe,
+devuelve un mapa vacío. `Enum.each(mapa, fn {clave, valor} -> ... end)` recorre el mapa de a un par
+para hacer algo con cada uno (no arma una lista nueva, a diferencia de `Enum.map`). En
+`config/runtime.exs`:
+
+```elixir
+variables_del_archivo = Dotenvy.source!([".env"])
+
+Enum.each(variables_del_archivo, fn {nombre_variable, valor_variable} ->
+  if System.get_env(nombre_variable) == nil do
+    System.put_env(nombre_variable, valor_variable)
+  end
+end)
+```
+
+### Opciones de TLS para el SMTP (`config/runtime.exs`)
+Son opciones de `:ssl`, el módulo de Erlang que hace TLS. `gen_smtp` no las arma solo y OTP valida
+el certificado por defecto, así que hay que pasárselas:
+
+```elixir
+opciones_tls = [
+  verify: :verify_peer,                              # validar el certificado del servidor
+  cacerts: :public_key.cacerts_get(),                # contra los certificados raíz del sistema operativo
+  server_name_indication: String.to_charlist(relay), # el nombre del servidor al que nos conectamos
+  depth: 99,                                         # cuántos certificados intermedios se aceptan
+  customize_hostname_check: [
+    match_fun: :public_key.pkix_verify_hostname_match_fun(:https) # acepta comodines como *.gmail.com
+  ]
+]
+```
+
+`String.to_charlist/1` pasa un string de Elixir (`"smtp.gmail.com"`) a la lista de caracteres que
+esperan muchas funciones de Erlang (`~c"smtp.gmail.com"`).
 
 ### Pegar listas: `++`
 `lista1 ++ lista2` devuelve una lista nueva con los elementos de las dos, en ese orden.
@@ -290,12 +365,51 @@ levantar.
 
 ```elixir
 Task.start_link(fn ->
-  enviar(datos_envio)
+  enviar(mail)
 end)
 
 Process.sleep(@espera_antes_de_reintentar_ms)
 exit({:error_al_enviar, motivo})
 ```
+
+### `use GenServer, restart: :transient`
+Las opciones de `use GenServer` arman el child spec por defecto del módulo. `Vuelo` declara
+`restart: :transient`: cuando cierra termina con `:normal` y el supervisor no lo vuelve a levantar;
+si crashea, sí.
+
+### `GenServer.cast` y `handle_cast`
+`GenServer.cast(nombre, mensaje)` manda el mensaje y sigue, sin esperar respuesta (devuelve `:ok`
+siempre, aunque el proceso no exista). Lo recibe `handle_cast(mensaje, estado)`, que devuelve
+`{:noreply, nuevo_estado}`. El `Vuelo` le avisa así al `Usuario` la compra y la cancelación:
+
+```elixir
+GenServer.cast(
+  {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
+  {:notificar_compra_confirmada, datos_compra}
+)
+```
+
+### `Process.send_after/3` y `handle_info`
+`Process.send_after(self(), :fin_oferta, milisegundos)` programa un mensaje para el propio proceso.
+Cuando vence el tiempo, el mensaje entra al mailbox como cualquier otro y lo atiende `handle_info`.
+`max(a, b)` devuelve el mayor de los dos (acá, para no pasar un tiempo negativo).
+
+```elixir
+milisegundos_a_esperar = max(milisegundos_restantes, 0)
+Process.send_after(self(), :fin_oferta, milisegundos_a_esperar)
+
+def handle_info(:fin_oferta, estado) do ... end
+```
+
+### Terminar desde un callback: `{:stop, motivo, …}`
+En vez de `{:reply, …}` o `{:noreply, …}`, un callback puede devolver `{:stop, :normal, estado}`
+(en `handle_info`) o `{:stop, :normal, respuesta, estado}` (en `handle_call`: primero le responde a
+quien llamó y después termina). Así cierra el `Vuelo`.
+
+### Fechas y horas con zona: `DateTime`
+`DateTime.utc_now()` es el momento actual en UTC. `DateTime.add(momento, 1800, :second)` le suma
+tiempo, `DateTime.diff(fin, inicio, :millisecond)` da la diferencia en esa unidad y
+`DateTime.to_iso8601(momento)` lo pasa a texto (`"2026-11-07T20:03:21.594000Z"`).
 
 ### Child spec: `%{id:, start:, restart:}`
 El mapa que recibe `DynamicSupervisor.start_child/2`. `start` es `{módulo, función, argumentos}`:
@@ -305,7 +419,7 @@ vuelve a levantar solo si terminó mal.
 ```elixir
 %{
   id: EnvioMail,
-  start: {EnvioMail, :start_link, [datos_envio]},
+  start: {EnvioMail, :start_link, [mail]},
   restart: :transient
 }
 ```
@@ -354,8 +468,17 @@ test "descripción", contexto do
   assert valor == esperado                  # falla si no es verdadero
   assert {:ok, id} = funcion()              # falla si no coincide el patrón (y llena `id`)
   assert_receive {:DOWN, ...}               # espera que llegue ese mensaje al proceso del test
+  refute_received {:email, ...}             # falla si ese mensaje YA está en el mailbox (no espera)
   flunk("mensaje")                          # hace fallar el test a propósito
 end
+```
+
+Un patrón puede tener otro patrón adentro y además guardar el todo con `= variable`. En
+`EnvioMailTest` se espera solo el mail cuyo destinatario es el de ese test, y se lo guarda en `mail`:
+
+```elixir
+mail_usuario = contexto.mail_usuario
+assert_receive {:email, %{to: [{"", ^mail_usuario}]} = mail}, 1000
 ```
 
 Tests de la API (`Phoenix.ConnTest`):

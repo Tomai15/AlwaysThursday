@@ -1,6 +1,8 @@
 defmodule AlwaysThursday.EnvioMailTest do
   # El mail sale de un Task, no de este proceso. El modo global de Swoosh manda
   # el {:email, mail} acá. Con eso, este caso no puede ser async: true.
+  # En modo global también llegan mails de Tasks que dejaron otros tests, por eso
+  # cada assert filtra por el mail del usuario de este test (que es único).
   use ExUnit.Case, async: false
 
   alias AlwaysThursday.InteresVuelo.InteresVueloSupervisor
@@ -46,10 +48,12 @@ defmodule AlwaysThursday.EnvioMailTest do
         vuelo_hora_llegada: ~T[22:00:00],
         vuelo_asiento_ventana: 10,
         vuelo_asiento_pasillo: 10,
-        vuelo_asiento_centro: 10
+        vuelo_asiento_centro: 10,
+        vuelo_tiempo_oferta_minutos: 30
       })
 
-    AlwaysThursday.obtener_vuelo(vuelo_id)
+    {:ok, vuelo} = AlwaysThursday.obtener_vuelo(vuelo_id)
+    vuelo
   end
 
   defp crear_interes(contexto, fecha, mes) do
@@ -90,7 +94,8 @@ defmodule AlwaysThursday.EnvioMailTest do
     crear_vuelo(contexto, ~D[2026-03-16])
     sincronizar(interes)
 
-    refute_received {:email, _mail}
+    mail_usuario = contexto.mail_usuario
+    refute_received {:email, %{to: [{"", ^mail_usuario}]}}
   end
 
   test "un vuelo que coincide manda el mail y queda en vuelos_coincidentes", contexto do
@@ -98,11 +103,11 @@ defmodule AlwaysThursday.EnvioMailTest do
     vuelo = crear_vuelo(contexto, ~D[2026-03-15])
     sincronizar(interes)
 
-    assert_receive {:email, mail}, 1000
+    mail_usuario = contexto.mail_usuario
+    assert_receive {:email, %{to: [{"", ^mail_usuario}]} = mail}, 1000
 
     assert mail.subject == @asunto
     assert mail.text_body == cuerpo_esperado(contexto)
-    assert mail.to == [{"", contexto.mail_usuario}]
     assert mail.from == {"", "test@always-thursday.local"}
 
     vuelos_coincidentes = Usuario.obtener_vuelos_coincidentes(contexto.usuario_id)

@@ -395,3 +395,219 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Opciones consideradas:** `AlwaysThursday.EnvioMail.Mailer`; `AlwaysThursday.Mailer`.
 - **Elegida:** `AlwaysThursday.EnvioMail.Mailer`.
 - **Motivo:** pendiente.
+
+## 2026-11-07 — Si no se puede encargar el mail, el interés crashea
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** si `EnvioMailSupervisor.start_envio/1` falla, `Usuario` responde `{:error, motivo}` y `InteresVuelo` hace `:ok = Usuario.notificar_vuelo_coincidente(...)`.
+- **Opciones consideradas:** dejar el match y que el interés crashee; que `InteresVuelo` haga `case` y no marque el vuelo como notificado; que crashee el `Usuario` en lugar de responder error.
+- **Elegida:** dejarlo como está. El interés crashea con `MatchError`; como es `:permanent`, `InteresVueloSupervisor` lo vuelve a levantar, se re-suscribe y re-escanea los vuelos de su ruta.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Se borran stop_usuario, get_usuario y get_usuario_pid
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** las tres funciones de `UsuarioSupervisor` no funcionaban (llamaban a `Usuario.get_pid/1`, que no existe) y nadie las usaba.
+- **Opciones consideradas:** borrarlas; arreglarlas con `Registry.lookup`; arreglar solo `stop_usuario/1`.
+- **Elegida:** borrarlas. Queda `get_usuarios/0`.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Qué es una reserva
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** modelar reservar y comprar. La consigna permite reservar más de lo que entra en el avión y pedir varios asientos de distintos tipos ("2 ventanas + 1 pasillo").
+- **Opciones consideradas:** la reserva no dice cantidad y se define al comprar; la reserva fija la cantidad y la compra dice el tipo de cada uno; una reserva es un solo asiento.
+- **Elegida:** la reserva no dice cantidad: reservar es anotarse y no ocupa asiento. La cantidad y los tipos se definen al comprar. Cada usuario puede tener una sola reserva por vuelo.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Los asientos siguen siendo contadores por tipo
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** al comprar hay que validar disponibilidad y descontar asientos.
+- **Opciones consideradas:** contadores por tipo (ventana, pasillo, centro); asientos concretos con identificador ("12A").
+- **Elegida:** contadores por tipo. Comprar resta de cada contador; el pasaje no tiene número de asiento.
+- **Motivo:** "mantengamos la simplicidad, el enunciado no dice que tenga que aparecer el asiento exacto".
+
+## 2026-11-07 — El tiempo de oferta se informa como duración
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** la aerolínea tiene que informar el tiempo de oferta al publicar el vuelo.
+- **Opciones consideradas:** una duración que empieza a contar al crear el vuelo; un momento absoluto de fin.
+- **Elegida:** una duración.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Fin de la oferta con Process.send_after y momento de fin en el estado
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el vuelo tiene que cerrarse solo al vencer la oferta. Una referencia de `Process.send_after` no se puede guardar ni restaurar; el dato sí.
+- **Opciones consideradas:** `send_after` y guardar solo la duración; `send_after` y guardar `vuelo_fin_oferta`, recalculando lo que falta al iniciar; un proceso aparte para el timer; sin timer, chequeando en cada mensaje.
+- **Elegida:** `Process.send_after` desde el propio `Vuelo` y el estado guarda `vuelo_fin_oferta` (UTC). Al iniciar se calcula cuánto falta; si ya venció, se cierra.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — "Cualquiera" se resuelve al azar
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** la consigna permite pedir un asiento sin preferencia, "con posibilidad a que toque asientos entre dos asientos".
+- **Opciones consideradas:** orden fijo de tipos; el tipo con más asientos libres; al azar entre los tipos con lugar.
+- **Elegida:** al azar entre los tipos que tienen lugar.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Compra sin lugar: todo o nada y la reserva sigue
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el caso del usuario A de la consigna: pide un tipo que ya no tiene lugar.
+- **Opciones consideradas:** rechazar y mantener la reserva; rechazar y cancelar la reserva. Con varios asientos: todo o nada; comprar lo que hay.
+- **Elegida:** si algún asiento pedido no está disponible, se rechaza la compra entera y la reserva sigue activa para volver a elegir.
+- **Motivo:** "es lo que pide la consigna".
+
+## 2026-11-07 — Reservar y comprar son call al Vuelo
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** la API tiene que poder responder en el momento si la reserva o la compra salió.
+- **Opciones consideradas:** `call` para las dos; `call` para comprar y `cast` para reservar; `cast` para las dos y avisar después.
+- **Elegida:** `call` para las dos, con el timeout por defecto (5 s). Si en la práctica no alcanza, se sube.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — vuelo_fin_oferta se calcula en el init
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** al reiniciar un hijo, el supervisor le pasa los argumentos originales. Calcularlo en `init` hace que un reinicio vuelva a contar desde cero.
+- **Opciones consideradas:** calcularlo en `VueloSupervisor.start_vuelo/1` y pasarlo en los argumentos; calcularlo en `init`.
+- **Elegida:** en `init`. Hasta que haya respaldo del estado, un reinicio extiende la oferta.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Duración de la oferta en minutos
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** nombre y unidad del campo que manda la aerolínea.
+- **Opciones consideradas:** `vuelo_tiempo_oferta_segundos`; `vuelo_tiempo_oferta_minutos`.
+- **Elegida:** `vuelo_tiempo_oferta_minutos`.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — El Vuelo termina al cerrarse
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** qué pasa con el proceso cuando vence la oferta o se venden todos los asientos.
+- **Opciones consideradas:** sigue vivo con `estado: :cerrado`; termina con `:normal`.
+- **Elegida:** termina con `:normal` y sale del Registry, así no se lo puede alertar ni reservar. Su `restart` pasa a `:transient` para que el supervisor no lo vuelva a levantar.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Al cerrar se avisa solo a las reservas canceladas, vía Usuario con cast
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** la consigna pide notificar a quienes reservaron cuando el vuelo cierra. El `Vuelo` tiene los `usuario_id`; el mail vive en el `Usuario`.
+- **Opciones consideradas:** destinatarios: todos los que reservaron o solo los cancelados. Camino: `Vuelo` → `Usuario` → envío, o `Vuelo` → envío directo con el mail en la reserva. `call` o `cast`.
+- **Elegida:** solo las reservas sin compra (las que se cancelan). El `Vuelo` le hace `cast` a cada `Usuario`, que encarga el mail.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Mail de compra confirmada, disparado por el Vuelo
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** la consigna deja a criterio del grupo los avisos de reservas finalizadas.
+- **Opciones consideradas:** mail al comprar o solo la respuesta de la API. Si hay mail: lo dispara el `Vuelo` (`cast` al `Usuario`) o la fachada después del `call`.
+- **Elegida:** mail al comprar. Lo dispara el `Vuelo` con `cast` al `Usuario`, igual que el cierre.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Vuelo inexistente en la API: 404 verificando el Registry (reabre la del 2026-10-25)
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** como el `Vuelo` termina al cerrarse, un vuelo inexistente pasa a ser el caso normal después del cierre (el usuario A del ejemplo), no un caso raro.
+- **Opciones consideradas:** dejar el 500; la fachada verifica con `Registry.lookup` y devuelve 404; capturar `{:noproc, _}` con `catch :exit`.
+- **Elegida:** la fachada verifica con `Registry.lookup` y devuelve 404. Si el vuelo cierra justo entre el lookup y el `call`, ese request da 500.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — API de reservas
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** endpoints para reservar y comprar.
+- **Opciones consideradas:** rutas bajo el vuelo o bajo el usuario; body de compra con cantidades por tipo o lista de asientos; errores del dominio con 409 para todos, 404 + 409, o 422; validar el usuario al reservar: no validar, la fachada con `Registry.lookup`, o el `Vuelo` llamando al `Usuario`.
+- **Elegida:** `POST /api/vuelos/:vuelo_id/reservas` con `{"usuario_id": …}` y `POST /api/vuelos/:vuelo_id/reservas/:usuario_id/compra` con `{"ventana": n, "pasillo": n, "centro": n, "cualquiera": n}` (los que faltan valen 0). Reserva duplicada, compra sin reserva, compra repetida y compra sin lugar responden 409 con `{"errors": {"motivo": …}}`. La fachada verifica con `Registry.lookup` que el usuario exista antes de reservar.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — El Usuario arma el mail y el envío solo envía (reabre "Argumentos de start_envio/1")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** se suman dos mails (compra confirmada y reserva cancelada) al de vuelo coincidente.
+- **Opciones consideradas:** un campo `tipo_mail` y `EnvioMail` arma cada texto; el `Usuario` arma el `%Swoosh.Email{}` y `start_envio/1` lo recibe armado; un módulo por tipo de mail.
+- **Elegida:** el `Usuario` arma el `%Swoosh.Email{}` (remitente, destinatario, asunto y cuerpo). `EnvioMailSupervisor.start_envio/1` recibe ese mail y `EnvioMail` solo lo envía y reintenta.
+- **Motivo:** "prefiero que el envío de mails quede desacoplado."
+
+## 2026-11-07 — Textos de los mails de compra y cancelación
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** qué ve la persona cuando compra o cuando se le cancela la reserva.
+- **Opciones consideradas:** la propuesta de abajo, o cambiarla.
+- **Elegida:** compra: asunto `Compra confirmada: vuelo <nombre>`; cuerpo con vuelo, origen, destino, fecha y hora de salida y los asientos asignados por tipo. Cancelación: asunto `Tu reserva fue cancelada: vuelo <nombre>`; cuerpo con el motivo (`Venció el tiempo de oferta` o `Se vendieron todos los asientos`) y los datos del vuelo.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — El Usuario guarda sus compras confirmadas y reservas canceladas
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** hoy el `Usuario` guarda `vuelos_coincidentes` como registro de sus avisos.
+- **Opciones consideradas:** guardar dos listas más en el estado; solo encargar el mail.
+- **Elegida:** el estado suma `compras_confirmadas` y `reservas_canceladas`.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Reservas y compras en un solo mapa del Vuelo
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** forma del estado del `Vuelo` para reservas y compras.
+- **Opciones consideradas:** un mapa `reservas: %{usuario_id => nil | asientos}`; dos estructuras (`reservas_pendientes` y `compras`).
+- **Elegida:** `reservas: %{usuario_id => nil | %{ventana: n, pasillo: n, centro: n}}`, donde `nil` es reservada sin comprar. Se suman `vuelo_tiempo_oferta_minutos` y `vuelo_fin_oferta`.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Nombres de la API de reservas y ReservaController
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** funciones nuevas en `Vuelo`, `Usuario` y la fachada, y dónde van las acciones web.
+- **Opciones consideradas:** los nombres propuestos; las acciones en `VueloController` o en un `ReservaController` nuevo.
+- **Elegida:** `Vuelo.reservar/2` (`:ok` o `{:error, :reserva_existente}`), `Vuelo.comprar/3` (`{:ok, asientos_asignados}` o `{:error, :sin_reserva | :compra_existente | {:sin_lugar, tipos_faltantes}}`), `Usuario.notificar_compra_confirmada/2` y `Usuario.notificar_reserva_cancelada/2` (`cast`), y en la fachada `reservar_vuelo/2` y `comprar_asientos/3`. La compra exitosa responde los asientos asignados. Las acciones van en `ReservaController`.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Un interés que escanea un vuelo recién cerrado crashea
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** si un vuelo cierra entre el `Registry.select` y el `call` del escaneo, el `call` hace exit `{:noproc, _}`. El interés se reinicia, re-escanea y puede avisar dos veces.
+- **Opciones consideradas:** let it crash; capturar el exit en el escaneo y saltear el vuelo.
+- **Elegida:** let it crash.
+- **Motivo:** "siempre suponemos que puede pasar, es preferible avisar dos veces que no avisar nunca."
+
+## 2026-11-07 — obtener_datos sin reservas y JSON del vuelo con la oferta
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el estado del `Vuelo` ahora tiene el mapa `reservas`, que llegaría a los intereses y a los `vuelos_coincidentes` de cada usuario.
+- **Opciones consideradas:** `obtener_datos/1` sin `reservas` y JSON con `vuelo_tiempo_oferta_minutos` y `vuelo_fin_oferta`; devolver todo y no cambiar el JSON; lo primero más la cantidad de reservas pendientes.
+- **Elegida:** `obtener_datos/1` devuelve el estado sin `reservas`. El JSON suma `vuelo_tiempo_oferta_minutos` y `vuelo_fin_oferta`, y los `vuelo_asiento_*` muestran los disponibles.
+- **Motivo:** pendiente.
+
+## 2026-11-07 — Si el Usuario no puede encargar un mail pedido por cast, crashea
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** `notificar_compra_confirmada` y `notificar_reserva_cancelada` son `cast` (se mantuvo `cast` para que el `Vuelo` no espere ni dependa de cada `Usuario`). Si `start_envio/1` devuelve `{:error, _}`, no hay a quién responderle.
+- **Opciones consideradas:** let it crash; `Logger.error` y seguir; guardar el aviso sin loguear.
+- **Elegida:** let it crash (`{:ok, _pid_envio} = EnvioMailSupervisor.start_envio(mail)`). El `Usuario` se reinicia y pierde su historial de avisos; el mail no sale.
+- **Motivo:** pendiente.

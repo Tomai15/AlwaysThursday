@@ -5,9 +5,22 @@
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "base_url", "value": "http://localhost:4000/api" },
-    { "key": "usuario_id", "value": "" },
-    { "key": "vuelo_id", "value": "" }
+    {
+      "key": "base_url",
+      "value": "http://localhost:4000/api"
+    },
+    {
+      "key": "mail_usuario",
+      "value": "tu-casilla@ejemplo.com"
+    },
+    {
+      "key": "usuario_id",
+      "value": ""
+    },
+    {
+      "key": "vuelo_id",
+      "value": ""
+    }
   ],
   "item": [
     {
@@ -29,7 +42,17 @@
           ],
           "request": {
             "method": "POST",
-            "url": "{{base_url}}/usuarios"
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/usuarios",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mail_usuario\": \"{{mail_usuario}}\"\n}"
+            }
           }
         },
         {
@@ -47,7 +70,12 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "url": "{{base_url}}/usuarios/{{usuario_id}}/intereses",
             "body": {
               "mode": "raw",
@@ -70,7 +98,12 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "url": "{{base_url}}/usuarios/{{usuario_id}}/intereses",
             "body": {
               "mode": "raw",
@@ -94,11 +127,16 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "url": "{{base_url}}/vuelos",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"vuelo_nombre\": \"AT100\",\n  \"vuelo_avion\": \"A320\",\n  \"vuelo_origen\": \"EZE\",\n  \"vuelo_destino\": \"MAD\",\n  \"vuelo_fecha_salida\": \"2026-03-15\",\n  \"vuelo_fecha_llegada\": \"2026-03-16\",\n  \"vuelo_hora_salida\": \"22:00:00\",\n  \"vuelo_hora_llegada\": \"14:00:00\",\n  \"vuelo_asiento_ventana\": 10,\n  \"vuelo_asiento_pasillo\": 10,\n  \"vuelo_asiento_centro\": 10\n}"
+              "raw": "{\n  \"vuelo_nombre\": \"AT100\",\n  \"vuelo_avion\": \"A320\",\n  \"vuelo_origen\": \"EZE\",\n  \"vuelo_destino\": \"MAD\",\n  \"vuelo_fecha_salida\": \"2026-03-15\",\n  \"vuelo_fecha_llegada\": \"2026-03-16\",\n  \"vuelo_hora_salida\": \"22:00:00\",\n  \"vuelo_hora_llegada\": \"14:00:00\",\n  \"vuelo_asiento_ventana\": 10,\n  \"vuelo_asiento_pasillo\": 10,\n  \"vuelo_asiento_centro\": 10,\n  \"vuelo_tiempo_oferta_minutos\": 30\n}"
             }
           }
         },
@@ -141,12 +179,90 @@
             "method": "GET",
             "url": "{{base_url}}/usuarios/{{usuario_id}}/vuelos_coincidentes"
           }
+        },
+        {
+          "name": "7. Reservar el vuelo",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 201', function () { pm.response.to.have.status(201); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/vuelos/{{vuelo_id}}/reservas",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"usuario_id\": \"{{usuario_id}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "8. Comprar asientos (1 ventana + 1 cualquiera)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('asigna 2 asientos', function () {",
+                  "  var asientos = pm.response.json().asientos;",
+                  "  pm.expect(asientos.ventana + asientos.pasillo + asientos.centro).to.eql(2);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/vuelos/{{vuelo_id}}/reservas/{{usuario_id}}/compra",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ventana\": 1,\n  \"cualquiera\": 1\n}"
+            }
+          }
+        },
+        {
+          "name": "9. Obtener vuelo (asientos disponibles)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/vuelos/{{vuelo_id}}"
+          }
         }
       ]
     },
     {
       "name": "Errores",
-      "description": "Ejemplos de validaciones (400) y de recurso inexistente (500, decidido: let it crash). Los de intereses usan el usuario_id del flujo completo.",
+      "description": "Ejemplos de validaciones (400), recursos inexistentes (404) y conflictos del dominio (409). Los que usan usuario_id y vuelo_id toman los del flujo completo (correrlo antes).",
       "item": [
         {
           "name": "Vuelo inválido (varios errores juntos)",
@@ -163,11 +279,16 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "url": "{{base_url}}/vuelos",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"vuelo_nombre\": \"\",\n  \"vuelo_origen\": \"EZE\",\n  \"vuelo_destino\": \"EZE\",\n  \"vuelo_fecha_salida\": \"2026-03-15\",\n  \"vuelo_fecha_llegada\": \"2026-03-15\",\n  \"vuelo_hora_salida\": \"22:00:00\",\n  \"vuelo_hora_llegada\": \"10:00:00\",\n  \"vuelo_asiento_ventana\": -1,\n  \"vuelo_asiento_pasillo\": \"diez\",\n  \"vuelo_asiento_centro\": 10\n}"
+              "raw": "{\n  \"vuelo_nombre\": \"\",\n  \"vuelo_origen\": \"EZE\",\n  \"vuelo_destino\": \"EZE\",\n  \"vuelo_fecha_salida\": \"2026-03-15\",\n  \"vuelo_fecha_llegada\": \"2026-03-15\",\n  \"vuelo_hora_salida\": \"22:00:00\",\n  \"vuelo_hora_llegada\": \"10:00:00\",\n  \"vuelo_asiento_ventana\": -1,\n  \"vuelo_asiento_pasillo\": \"diez\",\n  \"vuelo_asiento_centro\": 10,\n  \"vuelo_tiempo_oferta_minutos\": 30\n}"
             }
           }
         },
@@ -186,7 +307,12 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "url": "{{base_url}}/usuarios/{{usuario_id}}/intereses",
             "body": {
               "mode": "raw",
@@ -209,7 +335,12 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "url": "{{base_url}}/usuarios/{{usuario_id}}/intereses",
             "body": {
               "mode": "raw",
@@ -218,14 +349,14 @@
           }
         },
         {
-          "name": "Vuelo inexistente (500)",
+          "name": "Vuelo inexistente (404)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('responde 500', function () { pm.response.to.have.status(500); });"
+                  "pm.test('responde 404', function () { pm.response.to.have.status(404); });"
                 ]
               }
             }
@@ -233,6 +364,118 @@
           "request": {
             "method": "GET",
             "url": "{{base_url}}/vuelos/no-existe"
+          }
+        },
+        {
+          "name": "Reservar dos veces (409)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 409', function () { pm.response.to.have.status(409); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/vuelos/{{vuelo_id}}/reservas",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"usuario_id\": \"{{usuario_id}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Comprar de nuevo (409)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 409', function () { pm.response.to.have.status(409); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/vuelos/{{vuelo_id}}/reservas/{{usuario_id}}/compra",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pasillo\": 1\n}"
+            }
+          }
+        },
+        {
+          "name": "Compra sin asientos (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 400', function () { pm.response.to.have.status(400); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/vuelos/{{vuelo_id}}/reservas/{{usuario_id}}/compra",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          }
+        },
+        {
+          "name": "Reservar con usuario inexistente (404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 404', function () { pm.response.to.have.status(404); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/vuelos/{{vuelo_id}}/reservas",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"usuario_id\": \"no-existe\"\n}"
+            }
           }
         }
       ]

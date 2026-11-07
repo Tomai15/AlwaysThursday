@@ -227,7 +227,9 @@ defmodule AlwaysThursdayWeb.UsuarioController do
       vuelo_hora_llegada: Time.to_iso8601(vuelo.vuelo_hora_llegada),
       vuelo_asiento_ventana: vuelo.vuelo_asiento_ventana,
       vuelo_asiento_pasillo: vuelo.vuelo_asiento_pasillo,
-      vuelo_asiento_centro: vuelo.vuelo_asiento_centro
+      vuelo_asiento_centro: vuelo.vuelo_asiento_centro,
+      vuelo_tiempo_oferta_minutos: vuelo.vuelo_tiempo_oferta_minutos,
+      vuelo_fin_oferta: DateTime.to_iso8601(vuelo.vuelo_fin_oferta)
     }
   end
 end
