@@ -710,3 +710,174 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Opciones consideradas:** investigar la causa y darle más tolerancia al árbol; asumir el riesgo y cubrirlo con la tolerancia a fallos entre nodos de la etapa distribuida.
 - **Elegida:** asumir el riesgo. Si pasa, se pierde la aplicación de ese nodo, igual que si se cayera el nodo.
 - **Motivo:** "es un riesgo muy bajo."
+
+## 2026-11-10 — Distribución de procesos con Horde
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** pasar de un nodo a varios. Hay que decidir en qué nodo vive cada `Vuelo`/`Usuario` y cómo se lo encuentra desde cualquier nodo.
+- **Opciones consideradas:** Horde (`Horde.Registry` + `Horde.DynamicSupervisor`, AP, CRDTs); `:global` con ubicación propia (CP, locks en todo el cluster); partición por hash del id (anillo consistente, migración propia).
+- **Elegida:** Horde.
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Formación del cluster con libcluster (Gossip)
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** los nodos tienen que descubrirse y conectarse.
+- **Opciones consideradas:** libcluster `Gossip` (multicast); libcluster `Epmd` con lista fija; `Node.connect` manual.
+- **Elegida:** libcluster con estrategia `Gossip`. La configuración (puerto, dirección multicast) quedó sin confirmar; ver `docs/distribucion-en-curso.md`.
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Requisito: estado consistente y sin sobreventa en todo el sistema
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** al elegir Horde (AP) aparecen dos riesgos de sobreventa: respaldo atrasado si cae el nodo después de confirmar, y dos procesos del mismo vuelo durante una partición.
+- **Opciones consideradas:** —
+- **Elegida:** cualquier cambio de estado se valida y se replica antes de confirmarse. Vale para todo el sistema (`Vuelo`, `Usuario`), con la excepción de `InteresVuelo` (ver más abajo).
+- **Motivo:** "Cualquier cambio de estado requiere una validacion para estar seguro de no generar sobreventa."
+
+## 2026-11-10 — Replicación pasiva (primario + copias)
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** se discutió si cada nodo corre su propio `Vuelo` (replicación activa) o si hay un único `Vuelo` que decide y los demás nodos solo guardan copias.
+- **Opciones consideradas:** pasiva (un `Vuelo` por id en el cluster, copias en Agents); activa (un `Vuelo` en cada nodo; requiere orden total de operaciones con líder o consenso tipo Raft/`:ra`, y deja sin sentido a Horde).
+- **Elegida:** pasiva, siguiendo con Horde.
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Replicación síncrona a todas las réplicas (reemplaza el cast al gemelo)
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** hoy el `Vuelo`/`Usuario` contesta y después manda el estado al gemelo con cast; si el nodo cae en el medio, una compra confirmada se pierde y el asiento se revende.
+- **Opciones consideradas:** mantener cast; call antes de contestar; call solo para compras. Esperar a todas las réplicas o a la mayoría (con versiones).
+- **Elegida:** `call` síncrono a **todas** las réplicas antes de contestar al cliente, mandando el estado completo.
+- **Motivo:** pendiente. (Se preguntó "¿para qué esperar si el proceso ya tiene el último estado?" y se mantuvo la decisión al ver que, si el nodo cae antes de replicar, la compra confirmada se pierde y el asiento se revende.)
+
+## 2026-11-10 — El mail de compra confirmada sale después de replicar (reabre "Mail de compra confirmada, disparado por el Vuelo")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** hoy `confirmar_compra` avisa al `Usuario` antes de guardar el respaldo.
+- **Opciones consideradas:** después de que todas las réplicas confirmen; dejarlo antes.
+- **Elegida:** el aviso (y por lo tanto el mail) sale cuando la compra está confirmada en todos los nodos. Sigue disparándolo el `Vuelo`.
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Una copia del estado en cada nodo, un Agent por vuelo/usuario
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** factor de replicación y forma de guardar la copia en cada nodo.
+- **Opciones consideradas:** una réplica en otro nodo; copia en todos los nodos; K réplicas. Un Agent por vuelo por nodo; un proceso de respaldo por nodo con un mapa; ETS por nodo.
+- **Elegida:** copia en todos los nodos, un Agent por vuelo (y por usuario) en cada nodo (evolución de `VueloRespaldo`/`UsuarioRespaldo`).
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Partición de red: UniformQuorumDistribution de Horde
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** con la red partida, los dos lados podrían vender el mismo vuelo.
+- **Opciones consideradas:** `UniformDistribution` y aceptar el riesgo; `UniformQuorumDistribution`; quórum propio antes de cada escritura.
+- **Elegida:** `UniformQuorumDistribution`. **Atención:** está en conflicto con `members: :auto` (ver la decisión de membresía y `docs/distribucion-en-curso.md`).
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Réplica que no contesta: no se la espera en esa escritura y sigue en el grupo
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** con "esperar a todas", un nodo caído o lento frenaría todas las escrituras.
+- **Opciones consideradas:** sacarla y seguir; deshacer y rechazar; let it crash. Para ponerla al día: dejarla en el grupo (la próxima escritura con estado completo la actualiza); terminarla y que el nodo la recree; reintento en segundo plano.
+- **Elegida:** si vence el timeout, en esa escritura no se la espera y se confirma con las que contestaron; sigue en el grupo `:pg` y la próxima escritura (estado completo + versión) la pone al día. El valor del timeout no está definido.
+- **Motivo:** "asegurandonos que eventualmente la copia que estaba caida o lenta reciba el estado faltante."
+
+## 2026-11-10 — Las réplicas de cada vuelo/usuario forman un grupo `:pg` con scope propio
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el `Vuelo` tiene que saber a qué Agents escribirles, y esa lista cambia (nodos nuevos, réplicas caídas).
+- **Opciones consideradas:** grupo `:pg`; lista en el estado del `Vuelo` con monitores; preguntar a cada nodo en cada escritura. Scope propio o el por defecto. Con o sin `:pg.monitor`.
+- **Elegida:** un grupo `:pg` por vuelo y por usuario, en un scope propio (nombre sin confirmar). El `Vuelo`/`Usuario` consulta `:pg.get_members` en cada escritura; no usa `:pg.monitor`.
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Número de versión en el estado de Vuelo y Usuario
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** copias viejas que llegan tarde podrían pisar una venta; hay que detectar réplicas atrasadas.
+- **Opciones consideradas:** campo `version`; sin versión, ordenando las copias a través del propio `Vuelo`.
+- **Elegida:** `version` en el estado; cada cambio la incrementa y un Agent ignora estados con versión menor o igual a la suya.
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Restauración: se pide el estado a todo el grupo y se toma la versión más alta
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** cuando Horde vuelve a levantar un `Vuelo` en otro nodo, la copia local podría estar atrasada.
+- **Opciones consideradas:** leer la copia local; pedir a todos los miembros y quedarse con la versión más alta.
+- **Elegida:** pedir a todos los miembros del grupo `:pg` y tomar la versión más alta. Qué pasa si un miembro no contesta (timeout) no está definido.
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Un nodo que se suma pide las copias al arrancar
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** un nodo nuevo no tiene copias de lo que ya existe.
+- **Opciones consideradas:** cada `Vuelo` reacciona a `:nodeup`; el nodo nuevo pide las copias; el nodo nuevo empieza sin copias. Cuándo: solo al arrancar; periódico; al arrancar y en `:nodeup`.
+- **Elegida:** un proceso sincronizador de cada nodo, solo al arrancar, recorre los grupos (`:pg.which_groups`) y crea los Agents que faltan copiando la versión más alta.
+- **Motivo:** "no es algo que deba encargarse el proceso" (el `Vuelo`).
+
+## 2026-11-10 — Un Agent caído lo reinicia su supervisor y se copia solo del grupo (reabre "Los gemelos tienen supervisor propio, son temporary y los repone su proceso")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** con el `Vuelo` fuera de la gestión de copias y el sincronizador solo al arrancar, nadie reponía un Agent caído en un nodo vivo.
+- **Opciones consideradas:** aceptar el riesgo; el sincronizador monitorea; el `Vuelo` monitorea y repone; el supervisor reinicia y el Agent se copia del grupo en su `init`. Restart `:permanent` o `:transient`.
+- **Elegida:** el supervisor lo reinicia; en su `init` el Agent se une al grupo y copia la versión más alta. Restart `:transient`.
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Scope `:pg`, supervisor de Agents y sincronizador bajo un rest_for_one
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** si cae el scope, los Agents quedan fuera de los grupos; si cae el supervisor de Agents, el nodo pierde sus copias.
+- **Opciones consideradas:** `:rest_for_one` (scope → supervisor de Agents → sincronizador); hijos sueltos `:one_for_one`.
+- **Elegida:** `:rest_for_one` en ese orden; si cae algo, se reinicia lo que sigue y el sincronizador vuelve a copiar.
+- **Motivo:** pendiente.
+
+## 2026-11-10 — Se sacan los Registry de respaldos
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** con `:pg`, `:pg.get_local_members` ya dice si el nodo tiene una copia.
+- **Opciones consideradas:** sacar los `Registry` y usar solo `:pg`; mantenerlos además de `:pg`.
+- **Elegida:** sacarlos.
+- **Motivo:** son redundantes con `:pg`.
+
+## 2026-11-10 — InteresVuelo: solo Horde, sin copias
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** excepción a la regla de consistencia. El estado de un interés son sus argumentos más `vuelos_notificados`.
+- **Opciones consideradas:** mismo esquema que `Vuelo`; solo Horde (relanza con los argumentos originales); mover los intereses al estado del `Usuario`.
+- **Elegida:** solo Horde, sin copias. Si se cae un nodo se pierde `vuelos_notificados`.
+- **Motivo:** "si se manda un mail nuevamente no pasa nada".
+
+## 2026-11-10 — Membresía de Horde: members :auto
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** cómo entran y salen los nodos del reparto de Horde.
+- **Opciones consideradas:** `members: :auto`; lista fija.
+- **Elegida:** `:auto`. **Conflicto abierto:** el `NodeListener` de Horde saca de la lista los nodos desconectados, así que en una partición cada lado tiene el 100 % de sus miembros vivos y `UniformQuorumDistribution` no apaga a ninguno. Hay que resolverlo (ver `docs/distribucion-en-curso.md`).
+- **Motivo:** pendiente.
+
+## 2026-11-10 — El puerto HTTP de cada nodo se calcula a partir de su nombre
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** varios nodos en la misma máquina necesitan puertos distintos.
+- **Opciones consideradas:** variable de entorno `PORT`; calcularlo con el nombre del nodo.
+- **Elegida:** calcularlo con el nombre del nodo. La regla exacta no está definida.
+- **Motivo:** "esto no importa mucho".
