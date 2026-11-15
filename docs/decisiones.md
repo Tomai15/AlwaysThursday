@@ -881,3 +881,39 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Opciones consideradas:** variable de entorno `PORT`; calcularlo con el nombre del nodo.
 - **Elegida:** calcularlo con el nombre del nodo. La regla exacta no está definida.
 - **Motivo:** "esto no importa mucho".
+
+## 2026-11-14 — Partición de red: la minoría la frena el propio Vuelo/Usuario con quórum propio (reabre "Partición de red: UniformQuorumDistribution de Horde" y "Réplica que no contesta")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** se verificó con 3 nodos reales que Horde 0.10.0 (última versión publicada) **no apaga** los procesos del lado en minoría: es un bug (`processes_for_node` nunca coincide con lo que devuelve la tabla), confirmado y corregido upstream en el commit `20195db` de `elixir-horde/horde`, pero sin versión publicada. Solo rechaza `start_child` nuevos con `{:error, :quorum_not_met}`. Con `members: :auto` además cada lado se ve con el 100 % de sus miembros. Aun arreglado, Horde actuaría recién al detectar la partición (45 a 75 s con `net_ticktime` por defecto).
+- **Opciones consideradas:** nadie la frena (AP, `:auto`); la frena el propio `Vuelo`/`Usuario` con quórum propio; la frena Horde usando el commit de GitHub; las dos; consultarlo con los profes.
+- **Elegida:** antes de confirmar una escritura, el `Vuelo`/`Usuario` verifica que contestaron réplicas de **más de la mitad de los miembros** del cluster; si no, rechaza la operación. Requiere membresía explícita (ver la decisión siguiente). Ajusta "réplica que no contesta": no se la espera, **siempre que quede mayoría**. Cómo se cuentan las respuestas (réplicas `:pg` contra miembros de Horde) queda por definir.
+- **Motivo:** pendiente.
+
+## 2026-11-14 — Membresía de Horde: lista fija en la config, más una función de baja (reabre "Membresía de Horde: members :auto")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el quórum propio necesita saber "más de la mitad de cuántos"; con `:auto` Horde saca de la lista a los nodos desconectados y cada lado de una partición se cree mayoría. Verificado con nodos reales: `Horde.Cluster.set_members` en un solo nodo se propaga a todos por el CRDT; un nodo que arranca con la config extendida (`[a, b, c, d]`) se suma sin reiniciar a los demás, y un nodo que arranca con una lista más corta no borra a nadie.
+- **Opciones consideradas:** lista fija en la config; lista inicial más alta y baja manuales; `NodeListener` propio (alta automática, baja manual).
+- **Elegida:** lista fija en la config (`members: [...]`). Para agregar un nodo se lo levanta con la config extendida. Para sacarlo, una función que llama a `Horde.Cluster.set_members` sin ese nodo (nombre y módulo a definir).
+- **Motivo:** "por simplicidad".
+
+## 2026-11-14 — Se mantiene UniformQuorumDistribution como estrategia de distribución de Horde
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** con quórum propio frenando las ventas de la minoría, quedaba decidir si Horde sigue usando `UniformQuorumDistribution` (que en 0.10.0 no apaga a la minoría por un bug, pero sí le impide crear o relanzar procesos: `start_child` → `{:error, :quorum_not_met}`) o pasa a `UniformDistribution`.
+- **Opciones consideradas:** `UniformQuorumDistribution` (la minoría no relanza los procesos de la mayoría; en la minoría no se pueden ni consultar esos vuelos); `UniformDistribution` (la minoría relanza todo, se puede consultar con estado posiblemente viejo, pero duplica todos los procesos de la mayoría).
+- **Elegida:** `UniformQuorumDistribution`.
+- **Motivo:** "prefiero perder disponibilidad y mantener lo mas posible la consistencia".
+
+## 2026-11-14 — Quórum propio: cuentan las réplicas que confirmaron haber guardado la escritura
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** definir qué cuenta como voto en el quórum propio de `Vuelo`/`Usuario`. El denominador son los miembros de Horde (`Horde.Cluster.members`, la lista fija, incluidos los muertos); no puede ser el grupo `:pg` porque en una partición se achica.
+- **Opciones consideradas:** réplicas que confirmaron haber guardado la escritura (incluida la copia local); nodos que Horde ve `:alive`.
+- **Elegida:** la escritura se confirma si la guardaron réplicas de más de la mitad de los miembros, contando la copia local del nodo del `Vuelo`/`Usuario`.
+- **Motivo:** pendiente.
