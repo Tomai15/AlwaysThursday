@@ -996,7 +996,7 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Herramienta IA:** Claude
 - **Contexto:** si en la restauración contestan pocas copias, el `Vuelo` puede restaurarse con un estado viejo y sobrevender; si no contesta ninguna, arrancaría de cero.
 - **Opciones consideradas:** tomar lo que conteste; exigir copias de más de la mitad de los miembros.
-- **Elegida:** si el grupo `:pg` está vacío, es nuevo y arranca de cero. Si tiene miembros, tienen que contestar (dentro de los 5 s) copias de más de la mitad de los miembros de Horde; si no, el `init` falla y Horde lo reintenta. **EN REVISIÓN:** el mismo día se verificó que Horde 0.10.0 no reintenta un `init` que falla al relanzar (el proceso se pierde); qué hace el `init` se está reconsultando (ver `docs/distribucion-en-curso.md`). Como la escritura también exige mayoría, las dos mayorías comparten al menos un nodo y la restauración ve la última versión confirmada.
+- **Elegida:** si el grupo `:pg` está vacío, es nuevo y arranca de cero. Si tiene miembros, tienen que contestar (dentro de los 5 s) copias de más de la mitad de los miembros de Horde; si no, el `init` falla y Horde lo reintenta. **EN REVISIÓN:** el mismo día se verificó que Horde 0.10.0 no reintenta un `init` que falla al relanzar (el proceso se pierde); reemplazado por "Restauración sin mayoría: el `init` no falla" (2026-11-19). Como la escritura también exige mayoría, las dos mayorías comparten al menos un nodo y la restauración ve la última versión confirmada.
 - **Motivo:** pendiente.
 
 ## 2026-11-15 — Un Horde.Registry y un Horde.DynamicSupervisor por entidad, con nombres nuevos
@@ -1106,3 +1106,39 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Opciones consideradas:** un `GenServer` por nodo que acumula telemetría de requests y métricas de la VM, las loguea cada N segundos, las expone en `GET /monitoreo` y avisa si se supera un umbral; Phoenix LiveDashboard; solo logs de telemetría.
 - **Elegida:** el `GenServer` `AlwaysThursday.Monitoreo.MonitorDeCarga`, uno por nodo. Métricas: requests por segundo, duración promedio de los requests, vuelos y usuarios vivos en el nodo, procesos totales y run queue. Reporta cada **5 s**. Pico = **umbral fijo de 50 requests por segundo**. `GET /monitoreo` muestra **todo el cluster**: el nodo que atiende le pide el resumen al monitor de cada nodo conectado.
 - **Motivo:** pendiente.
+
+## 2026-11-19 — Restauración sin mayoría: el `init` no falla, el proceso queda "restaurando" y reintenta (reabre "Restauración con quórum")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** se verificó (2026-11-15) que Horde 0.10.0 no reintenta un `init` que falla al relanzar: el `Vuelo`/`Usuario` se pierde para siempre. Pasa, por ejemplo, en una partición 2 contra 2 con 4 nodos (Horde relanza del lado que considera con quórum, pero ahí solo hay 2 copias y el quórum propio pide 3) o si se cae más de la mitad de los nodos.
+- **Opciones consideradas:** (A) el `init` nunca falla: arranca "restaurando", restaura en `handle_continue`, reintenta con `Process.send_after` y contesta error mientras tanto; (B) el `init` se bloquea reintentando (bloquea al `HordeVueloSupervisor`/`HordeUsuarioSupervisor` de todo el nodo); (C) dejarlo como está (el vuelo y sus reservas se pierden).
+- **Elegida:** (A). El `init` devuelve enseguida con `{:continue, ...}`; la restauración corre en `handle_continue` y, si no junta mayoría, se reintenta **cada 1 s** con `Process.send_after` hasta lograrlo. Mientras tanto el proceso no tiene estado y contesta a **todos** los pedidos (escrituras y consultas) el **mismo error que una escritura sin mayoría**. Contra asumido: si más de la mitad de los nodos murió para siempre, queda "restaurando" hasta que se use `dar_de_baja_nodo`.
+- **Motivo:** pendiente.
+
+## 2026-11-19 — InteresVuelo reintenta cada 1 s el aviso a un Usuario que no está disponible
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** `InteresVuelo` hace `:ok = Usuario.notificar_vuelo_coincidente(...)`. Si el `Usuario` está "restaurando" (o la escritura no junta mayoría) contesta error, el match falla y el `InteresVuelo` crashea. Al reiniciarse arranca con `vuelos_notificados` vacío y su escaneo inicial reenvía el aviso (y repite los de todos los vuelos ya notificados). Si el `Usuario` sigue restaurando, cada reinicio vuelve a crashear: el bucle puede agotar los reinicios del supervisor Horde de intereses y tirar abajo todo el Horde de intereses del nodo. (Corregido el 2026-11-19: la primera versión decía que el aviso se perdía.)
+- **Opciones consideradas:** dejarlo así (let it crash); reintentar más tarde con `Process.send_after`; ignorar el error sin marcar el vuelo como notificado.
+- **Elegida:** el `InteresVuelo` reintenta el aviso **cada 1 s** hasta que el `Usuario` lo acepte; recién ahí marca el vuelo como notificado. Contra asumido: los avisos pendientes viven solo en el estado del `InteresVuelo` (sin copias) y se pierden si Horde lo relanza.
+- **Motivo:** pendiente.
+
+## 2026-11-19 — InteresVuelo: ante una salida del `call` al Usuario (timeout, `noproc`), let it crash
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el reintento cada 1 s cubre el caso en que el `Usuario` contesta error. Si el `call` no llega a contestar (timeout de 6 s, o `noproc` mientras Horde lo relanza), el que llama recibe un `exit`.
+- **Opciones consideradas:** atrapar el `exit` con `try`/`catch :exit` y reintentar igual que con el error; dejar que el `InteresVuelo` crashee.
+- **Elegida:** let it crash. El supervisor lo reinicia y el escaneo inicial reenvía el aviso. Contra asumido: se repiten los avisos de los vuelos ya notificados de esa ruta.
+- **Motivo:** "No va a ser un caso tan común."
+
+## 2026-11-19 — Escaneo del InteresVuelo: se saltean los vuelos que contestan error
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** `handle_continue(:escanear)` llama a `Vuelo.obtener_datos` de cada vuelo de la ruta. Un `Vuelo` "restaurando" contesta error y `procesar` crashearía al leer `vuelo.vuelo_id`; mientras siga restaurando, todos los intereses de la ruta entrarían en bucle de reinicios.
+- **Opciones consideradas:** let it crash; saltear los vuelos que contestan error; reintentar cada 1 s solo esos vuelos.
+- **Elegida:** se filtran los vuelos que contestan error antes de `procesar`. Si `Vuelo.obtener_datos` **sale** (`noproc`, timeout), let it crash: el `InteresVuelo` se reinicia y vuelve a escanear. Contra asumido: ese interés no se entera de un vuelo salteado salvo que vuelva a escanear por otro reinicio.
+- **Motivo:** "para qué quiero informar un vuelo que de todas maneras no está respondiendo. Si tiene algún problema me lo salteo y lo pierdo. No pasa nada."

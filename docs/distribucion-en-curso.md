@@ -5,7 +5,7 @@ Documento de traspaso para retomar el trabajo, con cualquier persona o IA. Las d
 el plan de implementación. Las reglas de trabajo con IA siguen siendo las de [`AGENTS.md`](../AGENTS.md):
 **cada punto abierto se consulta al humano, sin recomendar.**
 
-**Estado al 2026-11-15:** diseño y decisiones de implementación casi cerrados (faltan los puntos de abajo), **nada implementado todavía**. El código sigue siendo el
+**Estado al 2026-11-19:** diseño y decisiones de implementación casi cerrados (faltan los puntos de abajo), **nada implementado todavía**. El código sigue siendo el
 de un solo nodo (gemelos `VueloRespaldo`/`UsuarioRespaldo` locales, actualizados con cast).
 
 ## Requisitos que guían el diseño
@@ -38,7 +38,8 @@ de un solo nodo (gemelos `VueloRespaldo`/`UsuarioRespaldo` locales, actualizados
 | Cierre del vuelo | **Lápida**: escribe con quórum el estado marcado como cerrado, después detiene las copias. Sin mayoría: queda "cerrando", rechaza pedidos y reintenta **cada 1 s**. Copias, sincronizador y restauración ignoran/terminan ante un estado cerrado. |
 | Baja de nodos | `AlwaysThursday.dar_de_baja_nodo(nodo)` en la fachada: `Horde.Cluster.set_members` sin el nodo en los seis módulos Horde. |
 | Monitoreo | `AlwaysThursday.Monitoreo.MonitorDeCarga`, uno por nodo: requests/s, duración promedio, vuelos y usuarios del nodo, procesos y run queue; reporta cada **5 s**; pico = más de **50 requests/s**; `GET /monitoreo` junta los resúmenes de todo el cluster. |
-| Restauración | Un `Vuelo` relanzado por Horde pide el estado a **todos** los miembros del grupo y toma la versión más alta. Grupo vacío = nuevo. Tienen que contestar copias de **más de la mitad** de los miembros (quórums que se intersecan). Qué hace el `init` si no se junta: **en consulta** (ver pendientes). |
+| Restauración | Un `Vuelo` relanzado por Horde pide el estado a **todos** los miembros del grupo y toma la versión más alta. Grupo vacío = nuevo. Tienen que contestar copias de **más de la mitad** de los miembros (quórums que se intersecan). Si no se junta: el `init` **no falla**, el proceso queda "restaurando" (restaura en `handle_continue`), reintenta **cada 1 s** y contesta a todo el mismo error que una escritura sin mayoría. |
+| Aviso de interés a un `Usuario` no disponible | Si el `Usuario` contesta error, el `InteresVuelo` reintenta **cada 1 s** hasta que lo acepte; recién ahí marca el vuelo como notificado. Si el `call` sale (timeout, `noproc`): let it crash, y el escaneo al reiniciar reenvía el aviso. En el escaneo se saltean los vuelos que contestan error. |
 | Nodo nuevo | Un **sincronizador** por nodo, **solo al arrancar**, recorre `:pg.which_groups` y crea los Agents faltantes copiando la versión más alta. El `Vuelo` no participa. |
 | Agent caído en nodo vivo | Lo reinicia su supervisor (Agent **`:transient`**); en su `init` se une al grupo y copia la versión más alta. |
 | Árbol por nodo | `CopiasRootSupervisor` (`:rest_for_one`): scope `AlwaysThursday.GruposDeCopias` → `CopiasEntidadesSupervisor` (`:one_for_one`) → `VueloRespaldoRootSupervisor` y `UsuarioRespaldoRootSupervisor` (cada uno `:rest_for_one`: supervisor de respaldos → `VueloSincronizador`/`UsuarioSincronizador`). |
@@ -50,30 +51,48 @@ de un solo nodo (gemelos `VueloRespaldo`/`UsuarioRespaldo` locales, actualizados
 **Se decidió implementar todo de una vez** (no por etapas), así que primero se cierran todas las
 decisiones y recién después se escribe el código. Orden para retomar:
 
-1. **EN CONSULTA, retomar acá: qué hace el `init` del `Vuelo`/`Usuario` si la restauración no junta
-   mayoría.** Reabre "Restauración con quórum" del 2026-11-15, que decía "el `init` falla y Horde lo
-   reintenta": se verificó que Horde **no** lo reintenta y el proceso se pierde para siempre (ver
-   hallazgos del 2026-11-15). Opciones planteadas:
-   - el `init` nunca falla: arranca en estado "restaurando", restaura en `handle_continue`, reintenta
-     con `Process.send_after` y contesta error a reservas/compras mientras tanto (falta: intervalo y
-     qué error);
-   - el `init` se bloquea reintentando (bloquea al supervisor Horde de todo el nodo);
-   - dejarlo como está (verificado: el vuelo y sus reservas se pierden).
-2. **`max_restarts`/`max_seconds` de `HordeVueloSupervisor` y `HordeUsuarioSupervisor`**: ya se decidió
-   "más alto que el default", falta el valor. El usuario pidió un **análisis** (no una recomendación)
-   de qué valor conviene y por qué. Ya se le dio: el número solo importa para crashes de procesos ya
-   corriendo (escenario B: tasa de crashes tolerada por segundo durante un pico); los relanzamientos
-   por caída o rebalanceo no cuentan (verificado). Si el `init` deja de fallar (punto 1), desaparece
-   el escenario de restauración que falla en el acto. Rehacer el análisis con la respuesta del punto 1.
+1. **EN CONSULTA, retomar acá: `max_restarts`/`max_seconds` de `HordeVueloSupervisor` y
+   `HordeUsuarioSupervisor`.** Ya se decidió "más alto que el default" (3 en 5 s); falta el valor (puede
+   ser distinto para cada uno) y el motivo. El usuario pidió un **análisis**, no una recomendación. Ya se
+   le dio el análisis actualizado (2026-11-19), resumido:
+   - Si se agota, cae **todo** el Horde de esa entidad en el nodo (el `ProcessesSupervisor` está envuelto
+     en un `:one_for_all` con `max_restarts: 0`), con todos sus vuelos/usuarios y su CRDT.
+   - Solo consumen presupuesto los crashes de procesos **ya corriendo**. No consumen: relanzamientos por
+     caída de nodo o `:active` (verificado), restauración sin mayoría (el `init` ya no falla), escritura
+     sin mayoría (contesta error).
+   - Fuentes de crashes: bugs; `exit` no atrapados dentro del `Vuelo` (depende de cómo se implemente la
+     ronda de `call` en paralelo a las copias, decisión de implementación todavía abierta); algo
+     compartido del nodo que se rompe (por ejemplo el scope `:pg`, que lo levanta `CopiasRootSupervisor`).
+   - Escenarios: (1) bug en un vuelo con reintentos de clientes (pico de 50 req/s × 10 % ≈ 5 crashes/s):
+     si escala, reinicia también los vuelos sanos del nodo y el bug sigue; (2) algo compartido roto:
+     cientos de crashes a la vez, escalar no lo arregla; (3) transitorio: cualquier valor lo tolera.
+   - Opciones planteadas (sin orden): moderado (~100 en 10 s, como `EnvioMailSupervisor`); proporcional a
+     los procesos por nodo; prácticamente sin límite (no escala nunca, pero un bucle de crashes no tiene
+     freno).
+2. **Motivos de lo decidido el 2026-11-19** que faltan: `init` "restaurando" (opción A), reintento de la
+   restauración cada 1 s, mismo error que escritura sin mayoría, reintento del aviso del `InteresVuelo`.
 3. **Motivos**: casi todas las decisiones del 2026-11-10 tienen "Motivo: pendiente". Del 2026-11-14
    faltan: quórum propio (preguntar si vale la frase "prefiero perder disponibilidad y mantener lo mas
    posible la consistencia") y "cuentan las réplicas que confirmaron". Del 2026-11-15 faltan casi
    todas (versión, error sin mayoría, scope, puerto, estructura por entidad, copias al crear,
    restauración con quórum, nombres Horde, árbol, `:active` en los tres, lápida, reintento 100 ms,
    baja en la fachada, monitoreo). Son las que hay que defender en la entrega (CAP).
+4. **Escritura rechazada que resucita** (detectado 2026-11-19, sin consultar todavía): si una escritura
+   sin mayoría quedó guardada en alguna copia (por ejemplo la local) y el nodo del `Vuelo` se cae antes
+   de la próxima escritura, la restauración toma esa versión más alta: al cliente se le contestó error
+   pero la reserva aparece. No es sobreventa (se validó contra los asientos), pero contradice la respuesta.
+5. **Orden en la raíz** (sin decidir): posición de `Cluster.Supervisor` (libcluster), `CopiasRootSupervisor`
+   y `MonitorDeCarga`; si `HordeInteresVueloRegistry`/`HordeInteresVueloSupervisor` van dentro de
+   `InteresVueloRootSupervisor` o en la raíz.
+6. **Sincronizador y Gossip** (detectado 2026-11-19): Gossip conecta los nodos de forma asíncrona; si el
+   sincronizador de un nodo nuevo corre antes de conectarse, no ve grupos `:pg` y, como corre solo al
+   arrancar, el nodo queda sin copias.
 
 ### Detalles menores a confirmar durante la implementación
 
+- Campo del estado del `InteresVuelo` para los avisos pendientes de reintento.
+- Cómo se implementa la ronda de `call` en paralelo a las copias (y si un `exit` de una copia caída
+  crashea al `Vuelo`): es una decisión, consultarla antes de escribirla.
 - Escaneo de `InteresVuelo` y listado de intereses del `Usuario`: pasan de `Registry.select` a
   `Horde.Registry.select` (mismo formato de match spec; cambio mecánico salvo sorpresa).
 - La fachada verifica existencia con `Registry.lookup` → `Horde.Registry.lookup`.
@@ -114,6 +133,15 @@ y confirmado leyendo `dynamic_supervisor_impl.ex` (`handoff_processes`, `update_
 - Solo un crash del proceso ya corriendo, reiniciado en el mismo nodo, consume `max_restarts`.
 - `Horde.DynamicSupervisor` envuelve a su `ProcessesSupervisor` en un `:one_for_all` con
   `max_restarts: 0`: si los hijos agotan el presupuesto, cae todo el Horde del nodo (CRDT incluido).
+
+## Hallazgo leyendo el código de Horde 0.10.0 (2026-11-19, no verificado con nodos reales)
+
+- `UniformDistribution` elige el nodo con un hash ring (`libring`) sobre los miembros `:alive`, usando
+  `:erlang.phash2` del child spec sin el `:id`. No mira la carga; con los mismos miembros, el mismo proceso
+  va siempre al mismo nodo.
+- `UniformQuorumDistribution.has_quorum?`: con una cantidad **par** de miembros descarta del conteo al
+  primero en orden alfabético (desempate). Con 4 nodos partidos 2 contra 2, Horde da quórum al lado sin
+  ese nodo y relanza ahí, pero el quórum propio (3 de 4) no se junta en ninguno de los dos lados.
 
 ## Dudas para consultar con los profes
 
