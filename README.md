@@ -19,3 +19,18 @@ mix deps.get
 mix test
 mix format
 ```
+
+## Correr el cluster (Docker)
+
+El sistema corre como un cluster de tres nodos, uno por contenedor. Hace falta Docker y el `.env`
+con las variables del mail (ver `.env.example`).
+
+```sh
+docker compose up --build    # levanta nodo1, nodo2 y nodo3
+docker compose stop nodo2    # apaga un nodo (tolerancia a fallos)
+docker compose start nodo2   # lo vuelve a levantar
+docker compose down          # apaga todo
+```
+
+Cada nodo expone la API en su puerto: `localhost:4001` (nodo1), `4002` (nodo2) y `4003` (nodo3).
+Después de cambiar el código hay que reconstruir la imagen (`docker compose build`).

@@ -1,0 +1,43 @@
+# Cluster de tres nodos, uno por contenedor. Los tres están en la misma red de Docker, así que
+# libcluster (Gossip, multicast) los descubre y los conecta solo.
+#
+#   docker compose up --build        levanta los tres nodos
+#   docker compose stop nodo2        apaga un nodo (para probar la tolerancia a fallos)
+#   docker compose start nodo2       lo vuelve a levantar
+#
+# Cada nodo expone su API en su puerto: localhost:4001 -> nodo1, 4002 -> nodo2, 4003 -> nodo3.
+# Las variables del mail (SMTP_*) salen del .env.
+
+services:
+  nodo1:
+    build: .
+    image: always_thursday:dev
+    hostname: nodo1
+    environment:
+      NOMBRE_NODO: nodo1
+      COOKIE_ERLANG: always_thursday_cookie
+    env_file: .env
+    ports:
+      - "4001:4001"
+
+  nodo2:
+    build: .
+    image: always_thursday:dev
+    hostname: nodo2
+    environment:
+      NOMBRE_NODO: nodo2
+      COOKIE_ERLANG: always_thursday_cookie
+    env_file: .env
+    ports:
+      - "4002:4002"
+
+  nodo3:
+    build: .
+    image: always_thursday:dev
+    hostname: nodo3
+    environment:
+      NOMBRE_NODO: nodo3
+      COOKIE_ERLANG: always_thursday_cookie
+    env_file: .env
+    ports:
+      - "4003:4003"

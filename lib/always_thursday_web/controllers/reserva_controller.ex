@@ -36,6 +36,9 @@ defmodule AlwaysThursdayWeb.ReservaController do
           {:error, :reserva_existente} ->
             conn_con_estado = put_status(conn, 409)
             json(conn_con_estado, %{errors: %{motivo: "ya tenés una reserva en este vuelo"}})
+
+          {:error, :no_disponible} ->
+            responder_no_disponible(conn)
         end
 
       {:error, errores} ->
@@ -84,12 +87,21 @@ defmodule AlwaysThursdayWeb.ReservaController do
                 tipos_sin_lugar: tipos_faltantes
               }
             })
+
+          {:error, :no_disponible} ->
+            responder_no_disponible(conn)
         end
 
       {:error, errores} ->
         conn_con_estado = put_status(conn, 400)
         json(conn_con_estado, %{errors: errores})
     end
+  end
+
+  # Sin mayoría, restaurando o cerrando: el sistema no puede atender el pedido ahora.
+  defp responder_no_disponible(conn) do
+    conn_con_estado = put_status(conn, 503)
+    json(conn_con_estado, %{errors: %{motivo: "no disponible, reintentá más tarde"}})
   end
 
   # ---------------------------------------------------------------------------------------------

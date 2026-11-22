@@ -2,14 +2,14 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
   use ExUnit.Case
 
   alias AlwaysThursday.Usuario.Usuario
-  alias AlwaysThursday.Usuario.UsuarioSupervisor
+  alias AlwaysThursday.HordeUsuarioSupervisor
 
   # Igual que en PubSubVuelosTest: rutas únicas por test para no pisarse.
   setup do
     numero_unico = System.unique_integer([:positive])
 
     {:ok, usuario_id} =
-      UsuarioSupervisor.start_usuario("usuario-#{numero_unico}@test.local")
+      HordeUsuarioSupervisor.start_usuario("usuario-#{numero_unico}@test.local")
 
     %{
       numero_unico: numero_unico,
@@ -30,7 +30,7 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
   end
 
   defp pid_interes(interes_vuelo_id) do
-    case Registry.lookup(AlwaysThursday.InteresVueloRegistry, interes_vuelo_id) do
+    case Horde.Registry.lookup(AlwaysThursday.HordeInteresVueloRegistry, interes_vuelo_id) do
       [{pid, _datos_registrados}] -> pid
       [] -> nil
     end
@@ -67,7 +67,9 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
 
   test "obtener devuelve solo los intereses del usuario", contexto do
     {:ok, otro_usuario_id} =
-      UsuarioSupervisor.start_usuario("otro-#{System.unique_integer([:positive])}@test.local")
+      HordeUsuarioSupervisor.start_usuario(
+        "otro-#{System.unique_integer([:positive])}@test.local"
+      )
 
     {:ok, primer_interes_id} = agregar_interes(contexto, contexto.usuario_id)
     {:ok, segundo_interes_id} = agregar_interes(contexto, contexto.usuario_id)
@@ -99,14 +101,18 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
 
     assert_receive {:DOWN, ^referencia_monitor, :process, _pid, _motivo}
 
-    # La baja no es instantánea en el Registry (ver Usuario.eliminar_interes_vuelo/1).
-    esperar_hasta(fn -> pid_interes(interes_vuelo_id) == nil end)
-    assert ids_intereses(contexto.usuario_id) == []
+    # La baja no es instantánea en el registry (ver Usuario.eliminar_interes_vuelo/1). En Horde,
+    # lookup deja de devolverlo apenas muere el proceso, pero select lo muestra hasta que el CRDT
+    # procesa la baja: se espera a que desaparezca de la consulta.
+    esperar_hasta(fn -> ids_intereses(contexto.usuario_id) == [] end)
+    assert pid_interes(interes_vuelo_id) == nil
   end
 
   test "eliminar un interés ajeno devuelve {:error, :no_encontrado} y no lo toca", contexto do
     {:ok, otro_usuario_id} =
-      UsuarioSupervisor.start_usuario("otro-#{System.unique_integer([:positive])}@test.local")
+      HordeUsuarioSupervisor.start_usuario(
+        "otro-#{System.unique_integer([:positive])}@test.local"
+      )
 
     {:ok, interes_ajeno_id} = agregar_interes(contexto, otro_usuario_id)
     pid_interes_ajeno = pid_interes(interes_ajeno_id)
@@ -125,7 +131,7 @@ defmodule AlwaysThursday.UsuarioInteresesTest do
     {:ok, interes_vuelo_id} = agregar_interes(contexto, contexto.usuario_id)
 
     {:ok, vuelo_id} =
-      AlwaysThursday.Vuelo.Supervisor.start_vuelo(%{
+      AlwaysThursday.HordeVueloSupervisor.start_vuelo(%{
         vuelo_nombre: "AT#{contexto.numero_unico}",
         vuelo_avion: "A320",
         vuelo_origen: contexto.origen,

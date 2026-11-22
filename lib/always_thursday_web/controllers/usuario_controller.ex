@@ -8,7 +8,8 @@ defmodule AlwaysThursdayWeb.UsuarioController do
       creado, o 400 con todos los errores.
     * `GET /api/usuarios/:usuario_id/vuelos_coincidentes` devuelve la lista de vuelos coincidentes.
 
-  Si el usuario no existe, 500 (let it crash).
+  Si el usuario no existe, 500 (let it crash). Si el sistema no puede atender el pedido (sin
+  mayoría de nodos, o el usuario se está restaurando), 503.
   """
   use Phoenix.Controller, formats: [:json]
 
@@ -16,10 +17,14 @@ defmodule AlwaysThursdayWeb.UsuarioController do
   def crear(conn, parametros) do
     case validar_usuario(parametros) do
       {:ok, mail_usuario} ->
-        {:ok, usuario_id} = AlwaysThursday.crear_usuario(mail_usuario)
+        case AlwaysThursday.crear_usuario(mail_usuario) do
+          {:ok, usuario_id} ->
+            conn_con_estado = put_status(conn, 201)
+            json(conn_con_estado, %{usuario_id: usuario_id})
 
-        conn_con_estado = put_status(conn, 201)
-        json(conn_con_estado, %{usuario_id: usuario_id})
+          {:error, :no_disponible} ->
+            responder_no_disponible(conn)
+        end
 
       {:error, errores} ->
         conn_con_estado = put_status(conn, 400)
@@ -33,19 +38,23 @@ defmodule AlwaysThursdayWeb.UsuarioController do
 
     case validar_interes(parametros) do
       {:ok, datos_interes} ->
-        {:ok, interes_vuelo_id} = AlwaysThursday.agregar_interes(usuario_id, datos_interes)
+        case AlwaysThursday.agregar_interes(usuario_id, datos_interes) do
+          {:ok, interes_vuelo_id} ->
+            interes_creado = %{
+              interes_vuelo_id: interes_vuelo_id,
+              usuario_id: usuario_id,
+              lugar_origen: datos_interes.lugar_origen,
+              lugar_destino: datos_interes.lugar_destino,
+              fecha_interes: fecha_a_texto(datos_interes.fecha_interes),
+              mes_interes: mes_a_texto(datos_interes.mes_interes)
+            }
 
-        interes_creado = %{
-          interes_vuelo_id: interes_vuelo_id,
-          usuario_id: usuario_id,
-          lugar_origen: datos_interes.lugar_origen,
-          lugar_destino: datos_interes.lugar_destino,
-          fecha_interes: fecha_a_texto(datos_interes.fecha_interes),
-          mes_interes: mes_a_texto(datos_interes.mes_interes)
-        }
+            conn_con_estado = put_status(conn, 201)
+            json(conn_con_estado, interes_creado)
 
-        conn_con_estado = put_status(conn, 201)
-        json(conn_con_estado, interes_creado)
+          {:error, :no_disponible} ->
+            responder_no_disponible(conn)
+        end
 
       {:error, errores} ->
         conn_con_estado = put_status(conn, 400)
@@ -55,14 +64,24 @@ defmodule AlwaysThursdayWeb.UsuarioController do
 
   # GET /api/usuarios/:usuario_id/vuelos_coincidentes
   def obtener_vuelos_coincidentes(conn, %{"usuario_id" => usuario_id}) do
-    vuelos = AlwaysThursday.obtener_vuelos_coincidentes(usuario_id)
+    case AlwaysThursday.obtener_vuelos_coincidentes(usuario_id) do
+      {:ok, vuelos} ->
+        vuelos_en_json =
+          Enum.map(vuelos, fn vuelo ->
+            vuelo_a_json(vuelo)
+          end)
 
-    vuelos_en_json =
-      Enum.map(vuelos, fn vuelo ->
-        vuelo_a_json(vuelo)
-      end)
+        json(conn, vuelos_en_json)
 
-    json(conn, vuelos_en_json)
+      {:error, :no_disponible} ->
+        responder_no_disponible(conn)
+    end
+  end
+
+  # Sin mayoría, restaurando o cerrando: el sistema no puede atender el pedido ahora.
+  defp responder_no_disponible(conn) do
+    conn_con_estado = put_status(conn, 503)
+    json(conn_con_estado, %{errors: %{motivo: "no disponible, reintentá más tarde"}})
   end
 
   # ---------------------------------------------------------------------------------------------

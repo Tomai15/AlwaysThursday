@@ -5,8 +5,12 @@ Documento de traspaso para retomar el trabajo, con cualquier persona o IA. Las d
 el plan de implementación. Las reglas de trabajo con IA siguen siendo las de [`AGENTS.md`](../AGENTS.md):
 **cada punto abierto se consulta al humano, sin recomendar.**
 
-**Estado al 2026-11-22:** diseño y decisiones de implementación casi cerrados (faltan los puntos de abajo), **nada implementado todavía**. El código sigue siendo el
-de un solo nodo (gemelos `VueloRespaldo`/`UsuarioRespaldo` locales, actualizados con cast).
+**Estado al 2026-11-22:** **distribución implementada** (sin `MonitorDeCarga` ni `GET /monitoreo`, que
+faltan consultar). El cluster corre en Docker (`docker compose up --build`, nodos `nodo1..3`, API en
+`localhost:4001..4003`) porque Gossip no funciona con varios nodos en una misma PC con Windows.
+`mix test`: 16 de 16. Verificado con los 3 contenedores: formación del cluster por Gossip, copias en
+los 3 nodos, caída del nodo del vuelo (Horde lo relanza y se restaura con la reserva), vuelta del nodo
+(el sincronizador recrea las copias y `:active` le devuelve el vuelo) y rechazo con 503 sin mayoría.
 
 ## Requisitos que guían el diseño
 
@@ -75,13 +79,11 @@ decisiones y recién después se escribe el código. Orden para retomar:
 
 ### Detalles menores a confirmar durante la implementación
 
-- Campo del estado del `InteresVuelo` para los avisos pendientes de reintento.
 - Escaneo de `InteresVuelo` y listado de intereses del `Usuario`: pasan de `Registry.select` a
   `Horde.Registry.select` (mismo formato de match spec; cambio mecánico salvo sorpresa).
 - La fachada verifica existencia con `Registry.lookup` → `Horde.Registry.lookup`.
-- Campo de la lápida en el estado (por ejemplo `cerrado: true`) y error que se contesta mientras el
-  vuelo está "cerrando".
-- Dependencias a agregar: `horde` 0.10.0 y `libcluster`.
+- Dependencias: `{:horde, "0.10.0"}` y `{:libcluster, "3.4.1"}`, exactas.
+- Lista de miembros: `nodo1..nodo3@PC-masterRaceV2` en `config/dev.exs`; `[:nonode@nohost]` en `config/test.exs`.
 
 ## Hallazgos verificados en Horde 0.10.0 (2026-11-14)
 
@@ -146,6 +148,22 @@ PubSub de `c` (código temporal, ya borrado):
 - En las dos ubicaciones, con el presupuesto por defecto (3 en 5 s) en el supervisor que los contiene, la
   cascada terminó tirando abajo ese supervisor entero en `c` (en la app real sería la raíz). Con 100 de
   presupuesto en ese supervisor, en la ubicación `:rest_for_one` sobrevivió (una corrida).
+
+## Hallazgos de la implementación (2026-11-22)
+
+- **`Horde.Registry` es eventualmente consistente entre nodos.** Recién creado un vuelo en otro nodo,
+  el registry local puede todavía no tenerlo: `POST /api/vuelos` respondió 500 (`CaseClauseError` con
+  `{:error, :vuelo_inexistente}` en `VueloController.crear/2`) porque, después de crear, la fachada lo
+  busca y no lo encuentra. Lo mismo puede dar un 404 falso al reservar justo después de crear. **Sin
+  decidir.**
+- **El `init` de un hijo de Horde corre dentro del proceso del supervisor Horde.** Por eso el `Vuelo`
+  y el `Usuario` le piden la lista de miembros al registry (`HordeVueloRegistry`) y no al supervisor:
+  pedírsela al supervisor desde el `init` lo bloquearía.
+- **Riesgo "grupo vacío = nuevo":** si un `Vuelo` se relanza en un nodo cuya vista de `:pg` todavía
+  no tiene el grupo (por ejemplo, recién conectado), se crearía como vuelo nuevo con los asientos
+  iniciales. No se vio en las pruebas. **Sin consultar.**
+- **Gossip no funciona con varios nodos en una misma PC con Windows** (`:eaddrinuse` en el puerto UDP
+  45892): se resolvió corriendo los nodos en Docker.
 
 ## Dudas para consultar con los profes
 

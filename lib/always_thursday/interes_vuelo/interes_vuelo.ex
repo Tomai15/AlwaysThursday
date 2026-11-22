@@ -1,9 +1,22 @@
 defmodule AlwaysThursday.InteresVuelo.InteresVuelo do
+  @moduledoc """
+  Interés de un usuario en una ruta (y fecha o mes). Se suscribe al tópico de su ruta y avisa al
+  `Usuario` de cada vuelo que coincide. Hay uno solo por interés en el cluster: lo ubica Horde
+  (`AlwaysThursday.HordeInteresVueloSupervisor`). No tiene copias: si Horde lo relanza, arranca con
+  sus argumentos y `vuelos_notificados` vacío (puede repetir algún mail).
+
+  Si el `Usuario` contesta error (por ejemplo, está restaurando), el aviso queda en
+  `avisos_pendientes` (`%{vuelo_id => datos_del_vuelo}`) y se reintenta cada 1 s; recién cuando el
+  `Usuario` lo acepta, el vuelo pasa a `vuelos_notificados`. Si el `call` al `Usuario` sale (timeout
+  o `noproc`), el interés crashea (let it crash) y el escaneo al reiniciarse reenvía el aviso.
+  """
   use GenServer
 
   alias AlwaysThursday.Usuario.Usuario
 
-  # El valor en el Registry permite que el Usuario liste sus intereses sin consultar a cada proceso.
+  @espera_entre_reintentos_ms 1_000
+
+  # El valor en el registry permite que el Usuario liste sus intereses sin consultar a cada proceso.
   def start_link(
         %{
           interes_vuelo_id: interes_vuelo_id,
@@ -23,7 +36,9 @@ defmodule AlwaysThursday.InteresVuelo.InteresVuelo do
     }
 
     GenServer.start_link(__MODULE__, args,
-      name: {:via, Registry, {AlwaysThursday.InteresVueloRegistry, interes_vuelo_id, valor}}
+      name:
+        {:via, Horde.Registry,
+         {AlwaysThursday.HordeInteresVueloRegistry, interes_vuelo_id, valor}}
     )
   end
 
@@ -31,7 +46,9 @@ defmodule AlwaysThursday.InteresVuelo.InteresVuelo do
   # El costo es que un vuelo puede llegar dos veces, por eso vuelos_notificados.
   def init(args) do
     Phoenix.PubSub.subscribe(AlwaysThursday.PubSub, topico(args))
-    {:ok, Map.put(args, :vuelos_notificados, MapSet.new()), {:continue, :escanear}}
+    estado_con_notificados = Map.put(args, :vuelos_notificados, MapSet.new())
+    estado_inicial = Map.put(estado_con_notificados, :avisos_pendientes, %{})
+    {:ok, estado_inicial, {:continue, :escanear}}
   end
 
   def handle_continue(:escanear, estado) do
@@ -43,11 +60,16 @@ defmodule AlwaysThursday.InteresVuelo.InteresVuelo do
     resultado = [:"$1"]
 
     ids_vuelos_de_la_ruta =
-      Registry.select(AlwaysThursday.VueloRegistry, [{patron, condiciones, resultado}])
+      Horde.Registry.select(AlwaysThursday.HordeVueloRegistry, [{patron, condiciones, resultado}])
 
+    # Se saltean los vuelos que contestan error (por ejemplo, están restaurando). Si un vuelo no
+    # contesta (noproc, timeout), el call sale y el interés crashea: let it crash.
     vuelos_de_la_ruta =
-      Enum.map(ids_vuelos_de_la_ruta, fn vuelo_id ->
-        AlwaysThursday.Vuelo.obtener_datos(vuelo_id)
+      Enum.flat_map(ids_vuelos_de_la_ruta, fn vuelo_id ->
+        case AlwaysThursday.Vuelo.obtener_datos(vuelo_id) do
+          {:ok, datos_vuelo} -> [datos_vuelo]
+          {:error, _motivo} -> []
+        end
       end)
 
     # Procesa cada vuelo pasando el estado actualizado al siguiente.
@@ -63,15 +85,47 @@ defmodule AlwaysThursday.InteresVuelo.InteresVuelo do
     {:noreply, procesar(vuelo, estado)}
   end
 
+  # Reintenta los avisos que el Usuario rechazó. Los que sigue rechazando quedan para el próximo
+  # intento.
+  def handle_info(:reintentar_avisos, estado) do
+    avisos_a_reintentar = estado.avisos_pendientes
+    estado_sin_pendientes = %{estado | avisos_pendientes: %{}}
+
+    estado_final =
+      Enum.reduce(avisos_a_reintentar, estado_sin_pendientes, fn {_vuelo_id, vuelo},
+                                                                 estado_acumulado ->
+        avisar_al_usuario(vuelo, estado_acumulado)
+      end)
+
+    {:noreply, estado_final}
+  end
+
   defp procesar(vuelo, estado) do
     ya_notificado = MapSet.member?(estado.vuelos_notificados, vuelo.vuelo_id)
+    ya_pendiente = Map.has_key?(estado.avisos_pendientes, vuelo.vuelo_id)
 
-    if coincide?(estado, vuelo) and not ya_notificado do
-      :ok = Usuario.notificar_vuelo_coincidente(estado.usuario_id, vuelo)
-      vuelos_notificados_actualizados = MapSet.put(estado.vuelos_notificados, vuelo.vuelo_id)
-      %{estado | vuelos_notificados: vuelos_notificados_actualizados}
+    if coincide?(estado, vuelo) and not ya_notificado and not ya_pendiente do
+      avisar_al_usuario(vuelo, estado)
     else
       estado
+    end
+  end
+
+  # Si el Usuario acepta el aviso, el vuelo queda notificado. Si contesta error, queda pendiente y
+  # se programa un reintento (solo si no había otros pendientes: si había, ya hay uno programado).
+  defp avisar_al_usuario(vuelo, estado) do
+    case Usuario.notificar_vuelo_coincidente(estado.usuario_id, vuelo) do
+      :ok ->
+        vuelos_notificados_actualizados = MapSet.put(estado.vuelos_notificados, vuelo.vuelo_id)
+        %{estado | vuelos_notificados: vuelos_notificados_actualizados}
+
+      {:error, _motivo} ->
+        if estado.avisos_pendientes == %{} do
+          Process.send_after(self(), :reintentar_avisos, @espera_entre_reintentos_ms)
+        end
+
+        avisos_actualizados = Map.put(estado.avisos_pendientes, vuelo.vuelo_id, vuelo)
+        %{estado | avisos_pendientes: avisos_actualizados}
     end
   end
 

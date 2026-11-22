@@ -425,6 +425,9 @@ vuelve a levantar solo si terminó mal.
 ```
 
 ### `Agent`: un proceso que solo guarda un valor
+> Ya no se usa: desde el 2026-11-22 las copias (`VueloRespaldo`, `UsuarioRespaldo`) son `GenServer`.
+> Queda como referencia de la versión de un solo nodo.
+
 `Agent` es un GenServer ya armado cuyo único trabajo es guardar un estado. Se le pasan funciones
 anónimas que **corren dentro del Agent**: `Agent.start_link(fn -> valor_inicial end, name: …)`
 lo crea, `Agent.get(agent, fn estado -> lo_que_devuelvo end)` lee (es un call) y
@@ -442,6 +445,9 @@ Agent.cast(
 `restart: :temporary` significa que el supervisor nunca lo vuelve a levantar, termine como termine.
 
 ### `Process.monitor/1` y el mensaje `:DOWN`
+> El ejemplo de abajo es de la versión de un solo nodo. Hoy el `:DOWN` aparece en las copias, para
+> enterarse de que falló la tarea de "ponerse al día" (ver `async_nolink` más abajo).
+
 `Process.monitor(pid)` hace que, cuando ese proceso termine (por lo que sea), al que monitorea le
 llegue el mensaje `{:DOWN, referencia, :process, pid, motivo}`. A diferencia de un link, el que
 monitorea no muere: solo se entera. El `Vuelo` monitorea a su respaldo y lo repone al recibirlo:
@@ -454,6 +460,9 @@ end
 ```
 
 ### `try … rescue` y `try … catch :exit`
+> Ya no se usa en el código: los `exit` de las copias se aíslan con `Task.Supervisor.async_stream_nolink`
+> (ver más abajo). Queda como referencia de la versión de un solo nodo.
+
 Casi siempre dejamos que el proceso crashee, pero cuando hay que esperar en vez de caerse se atrapa
 el error. `rescue` atrapa excepciones lanzadas con `raise` (como el `ArgumentError` de
 `Registry.lookup` cuando el Registry no existe); `catch :exit, motivo` atrapa los **exits**, como el
@@ -472,6 +481,109 @@ resultado =
 ### `DynamicSupervisor.terminate_child/2`
 Termina a un hijo del supervisor (sin que lo vuelva a levantar) a partir de su pid. Devuelve `:ok`
 o `{:error, :not_found}` si ese pid ya no es hijo suyo. Lo usa `VueloRespaldo.detener/1`.
+
+### Distribución: `node()`, `node(pid)`, `Node.list()`
+`node()` es el nombre del nodo actual (`:nodo1@nodo1`); `node(pid)` es el nodo donde vive ese
+proceso; `Node.list()` son los otros nodos conectados. Un nombre de nodo es un átomo con `@`, por
+eso en la config se escribe `:nodo1@nodo1` (o `:"nodo1@PC-masterRaceV2"` si tiene guiones).
+
+```elixir
+nodos_conectados = [node() | Node.list()]
+```
+
+### Llamar a un proceso con nombre en otro nodo: `{nombre, nodo}`
+Un proceso registrado con un nombre local se puede llamar desde otro nodo con la tupla
+`{nombre, nodo}`. Así el `Vuelo` crea copias en cada nodo:
+
+```elixir
+DynamicSupervisor.start_child({__MODULE__, nodo}, {AlwaysThursday.VueloRespaldo, {vuelo_id, estado_vuelo}})
+```
+
+### `:net_kernel.monitor_nodes(true)`, `{:nodeup, nodo}` y `{:nodedown, nodo}`
+Después de llamarla, el proceso recibe en `handle_info` un mensaje cada vez que se conecta o se
+desconecta un nodo. La usan los sincronizadores (`VueloSincronizador`, `UsuarioSincronizador`).
+
+### Grupos de procesos con `:pg`
+`:pg` (de Erlang) mantiene grupos de procesos que se ven desde todos los nodos. Un **scope** es un
+proceso que guarda los grupos (el nuestro es `AlwaysThursday.GruposDeCopias`); un grupo puede tener
+cualquier nombre (el nuestro es `{:vuelo, vuelo_id}` o `{:usuario, usuario_id}`).
+
+```elixir
+:pg.join(AlwaysThursday.GruposDeCopias, {:vuelo, vuelo_id}, self())     # me sumo al grupo
+:pg.get_members(AlwaysThursday.GruposDeCopias, {:vuelo, vuelo_id})       # pids de todos los nodos
+:pg.get_local_members(AlwaysThursday.GruposDeCopias, {:vuelo, vuelo_id}) # solo los de este nodo
+:pg.which_groups(AlwaysThursday.GruposDeCopias)                          # todos los grupos
+```
+
+Un proceso sale solo del grupo cuando termina. `:pg` no trae child spec de Elixir, así que el scope se
+arranca con un mapa (`%{id: ..., start: {:pg, :start_link, [scope]}}`, ver `CopiasRootSupervisor`).
+
+### Horde: `{:via, Horde.Registry, ...}`, `use Horde.DynamicSupervisor` y `Horde.Cluster`
+Horde es el reemplazo distribuido de `Registry` y `DynamicSupervisor`, con la misma forma de uso:
+`{:via, Horde.Registry, {AlwaysThursday.HordeVueloRegistry, vuelo_id}}` busca el proceso en todo el
+cluster, y `Horde.DynamicSupervisor.start_child/2` elige en qué nodo arrancarlo.
+`Horde.Cluster.members(modulo)` devuelve la lista de miembros (`[{modulo, nodo}, ...]`) y
+`Horde.Cluster.set_members(modulo, miembros)` la cambia (lo usa `AlwaysThursday.dar_de_baja_nodo/1`).
+
+### Tareas que no tiran abajo a quien las lanza: `Task.Supervisor.async_stream_nolink`
+Corre la función para cada elemento de la lista, en paralelo, cada una en una tarea de un
+`Task.Supervisor`. Las tareas **no están linkeadas** a quien llama: si una falla o se pasa del
+`timeout`, vuelve como `{:exit, motivo}` en vez de matarlo. Si salió bien vuelve `{:ok, resultado}`.
+Es perezosa: las tareas corren recién cuando se recorre el resultado (con `Enum`).
+
+```elixir
+resultados =
+  Task.Supervisor.async_stream_nolink(
+    AlwaysThursday.VueloTareasSupervisor,
+    copias,
+    fn pid_copia -> GenServer.call(pid_copia, {:guardar, estado_vuelo}, tiempo_maximo_ms) end,
+    timeout: tiempo_maximo_ms,
+    on_timeout: :kill_task,
+    max_concurrency: max(length(copias), 1)
+  )
+```
+
+`Task.Supervisor.async_nolink(supervisor, fn -> ... end)` lanza una sola tarea igual de aislada. Su
+resultado llega como mensaje `{referencia, resultado}` a `handle_info`; con
+`Process.demonitor(referencia, [:flush])` se descarta el `:DOWN` que llegaría después.
+
+### Guardas: `when is_reference(x)`
+Una guarda agrega una condición a la cabeza de una función. `is_reference/1` es verdadero si el valor
+es una referencia (como la que identifica a una tarea):
+
+```elixir
+def handle_info({referencia_tarea, estados_leidos}, estado_copia) when is_reference(referencia_tarea) do
+```
+
+### `GenServer.call(nombre, mensaje, timeout)` y `GenServer.stop/3`
+El tercer argumento de `call` es cuánto esperar (en ms) antes de hacer `exit` (el default es 5000).
+`GenServer.stop(pid, :normal, timeout)` termina un proceso desde afuera.
+
+### `init` que no arranca: `:ignore` y `{:stop, motivo}`
+`init` puede devolver `:ignore` (el proceso no arranca y el supervisor lo da por bueno) o
+`{:stop, motivo}` (no arranca y `start_link` devuelve `{:error, motivo}`). El `Vuelo` devuelve
+`{:stop, :no_disponible}` si al crearse no juntó mayoría.
+
+### Responder y seguir: `{:reply, respuesta, estado, {:continue, algo}}`
+Un `handle_call` puede contestar y, antes de atender otro mensaje, ejecutar `handle_continue(algo, …)`.
+El `Vuelo` lo usa para contestarle al último comprador y después escribir la lápida.
+
+### Comparar tuplas
+Erlang compara tuplas elemento por elemento, de izquierda a derecha (y los átomos, alfabéticamente).
+Por eso la versión `{época, nodo, contador}` se compara directamente con `>`:
+`{2, :nodo1@nodo1, 0} > {1, :nodo3@nodo3, 9}` es `true`.
+
+### Más funciones de `Enum` y aritmética
+- `Enum.flat_map(lista, fn x -> [..] end)`: como `map`, pero cada función devuelve una lista y se
+  juntan todas (devolver `[]` es "saltear ese elemento").
+- `Enum.uniq(lista)`: saca repetidos. `Enum.reject(lista, fn x -> condicion end)`: saca los que cumplen.
+- `Enum.max_by(lista, fn x -> clave end)`: el elemento con la clave más grande.
+- `div(a, b)`: división entera (`div(3, 2)` es `1`).
+
+### Expresiones regulares: `~r/.../` y `Regex.run`
+`~r/(\d+)$/` es una expresión regular (acá: "dígitos al final"). `Regex.run(regex, texto)` devuelve
+`[coincidencia_completa, grupo1, ...]` o `nil`. Lo usa `config/runtime.exs` para sacar el número del
+nombre del nodo y calcular el puerto.
 
 ---
 

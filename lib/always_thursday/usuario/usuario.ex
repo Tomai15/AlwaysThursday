@@ -1,55 +1,51 @@
 defmodule AlwaysThursday.Usuario.Usuario do
   @moduledoc """
-  Proceso de un usuario. Crea, lista y elimina sus intereses de vuelo, y guarda los vuelos
-  coincidentes que le avisan esos intereses.
+  Proceso de un usuario. Hay uno solo por usuario en todo el cluster: lo ubica Horde
+  (`AlwaysThursday.HordeUsuarioSupervisor`) y se lo encuentra por
+  `AlwaysThursday.HordeUsuarioRegistry`.
 
-  También es quien se comunica con la persona: arma los mails (vuelo coincidente, compra
-  confirmada, reserva cancelada) y los encarga a `EnvioMailSupervisor`, y guarda un registro de
-  cada aviso en su estado.
+  Crea, lista y elimina sus intereses de vuelo, y es quien se comunica con la persona: arma los
+  mails (vuelo coincidente, compra confirmada, reserva cancelada), los encarga a
+  `EnvioMailSupervisor` y guarda un registro de cada aviso en su estado.
 
-  Tiene un gemelo, `AlwaysThursday.Usuario.UsuarioRespaldo`, con una copia de su estado completo.
-  Si el usuario crashea, al volver recupera el estado de ahí.
+  ## Replicación
+
+  Igual que `AlwaysThursday.Vuelo` (la lógica está duplicada a propósito): copias
+  `AlwaysThursday.Usuario.UsuarioRespaldo` en cada nodo, escritura con quórum, versión
+  `{época, nodo, contador}`, restauración al relanzarse y `{:error, :no_disponible}` mientras
+  restaura o si una escritura no junta mayoría.
+
+  Cada aviso se **escribe primero** con quórum y el mail sale solo si la escritura se confirmó.
+  Los avisos que llegan por `cast` (compra confirmada, reserva cancelada) no tienen a quién
+  contestarle un error: si no se pueden guardar, quedan en `avisos_por_guardar` y se reintentan
+  cada 1 s. Esa lista vive solo en este proceso (se pierde si se reinicia).
+
+  ## Estado del proceso
+
+  `%{restaurando: bool, usuario_id: id, usuario: mapa_del_usuario_o_nil, avisos_por_guardar: [...]}`.
   """
   use GenServer
 
   alias AlwaysThursday.EnvioMail.EnvioMailSupervisor
-  alias AlwaysThursday.InteresVuelo.InteresVueloSupervisor
+  alias AlwaysThursday.HordeInteresVueloSupervisor
   alias AlwaysThursday.Usuario.UsuarioRespaldo
-  alias AlwaysThursday.Usuario.UsuarioRespaldoSupervisor
 
-  # Espera entre intentos si el Registry o el supervisor de respaldos se están reiniciando.
-  @espera_entre_intentos_respaldo_ms 100
+  @tiempo_maximo_escritura_ms 1_000
+  @tiempo_maximo_restauracion_ms 5_000
+  @tiempo_maximo_cliente_ms 6_000
+  @espera_entre_reintentos_ms 1_000
 
   def start_link({usuario_id, mail_usuario}) do
     GenServer.start_link(__MODULE__, {usuario_id, mail_usuario},
-      name: {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}}
+      name: nombre_del_proceso(usuario_id)
     )
   end
 
-  def init({usuario_id, mail_usuario}) do
-    case buscar_respaldo(usuario_id) do
-      # Ya tenía respaldo: el usuario se cayó y el supervisor lo volvió a levantar.
-      {:ok, pid_respaldo} ->
-        estado_restaurado = UsuarioRespaldo.obtener_estado(usuario_id)
-        Process.monitor(pid_respaldo)
-        {:ok, estado_restaurado}
+  # ---------------------------------------------------------------------------------------------
+  # API del cliente
+  # ---------------------------------------------------------------------------------------------
 
-      # Usuario nuevo, o se perdieron usuario y respaldo a la vez: arranca de cero.
-      :sin_respaldo ->
-        estado_inicial = %{
-          usuario_id: usuario_id,
-          mail_usuario: mail_usuario,
-          vuelos_coincidentes: [],
-          compras_confirmadas: [],
-          reservas_canceladas: []
-        }
-
-        crear_respaldo(estado_inicial)
-        {:ok, estado_inicial}
-    end
-  end
-
-  # Devuelve {:ok, interes_vuelo_id}; el id lo genera el Usuario.
+  # Devuelve {:ok, interes_vuelo_id} (el id lo genera el Usuario) o {:error, motivo}.
   def agregar_interes_vuelo(%{
         usuario_id: usuario_id,
         fecha_interes: fecha_interes,
@@ -66,51 +62,60 @@ defmodule AlwaysThursday.Usuario.Usuario do
     }
 
     GenServer.call(
-      {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
-      {:agregar_interes_vuelo, datos_interes}
+      nombre_del_proceso(usuario_id),
+      {:agregar_interes_vuelo, datos_interes},
+      @tiempo_maximo_cliente_ms
     )
   end
 
-  # Devuelve :ok, o {:error, :no_encontrado} si el interés no existe o es de otro usuario.
-  # Ojo: la baja no es instantánea para las consultas. El Registry borra la entrada cuando procesa
-  # el EXIT del interés, de forma asíncrona, así que obtener_intereses_vuelos/1 justo después
-  # todavía puede devolverlo.
+  # Devuelve :ok, o {:error, motivo}: :no_encontrado si el interés no existe o es de otro usuario,
+  # :no_disponible si el usuario se está restaurando.
+  # Ojo: la baja no es instantánea para las consultas. El registry borra la entrada de forma
+  # asíncrona, así que obtener_intereses_vuelos/1 justo después todavía puede devolverlo.
   def eliminar_interes_vuelo(%{interes_vuelo_id: interes_vuelo_id, usuario_id: usuario_id}) do
     GenServer.call(
-      {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
-      {:eliminar_interes_vuelo, interes_vuelo_id}
+      nombre_del_proceso(usuario_id),
+      {:eliminar_interes_vuelo, interes_vuelo_id},
+      @tiempo_maximo_cliente_ms
     )
   end
 
+  # Devuelve la lista de intereses, o {:error, :no_disponible} si el usuario se está restaurando.
   def obtener_intereses_vuelos(usuario_id) do
     GenServer.call(
-      {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
-      :obtener_intereses_vuelos
+      nombre_del_proceso(usuario_id),
+      :obtener_intereses_vuelos,
+      @tiempo_maximo_cliente_ms
     )
   end
 
-  # Es un call: si el usuario no existe o no responde, el interés que avisa crashea.
+  # Es un call: devuelve :ok cuando el aviso quedó guardado con quórum y el mail encargado, o
+  # {:error, motivo} (por ejemplo :no_disponible). El InteresVuelo reintenta ante un error.
   def notificar_vuelo_coincidente(usuario_id, datos_vuelo) do
     GenServer.call(
-      {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
-      {:notificar_vuelo_coincidente, datos_vuelo}
+      nombre_del_proceso(usuario_id),
+      {:notificar_vuelo_coincidente, datos_vuelo},
+      @tiempo_maximo_cliente_ms
     )
   end
 
+  # Devuelve la lista de vuelos coincidentes, o {:error, :no_disponible} si el usuario se está
+  # restaurando.
   def obtener_vuelos_coincidentes(usuario_id) do
     GenServer.call(
-      {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
-      :obtener_vuelos_coincidentes
+      nombre_del_proceso(usuario_id),
+      :obtener_vuelos_coincidentes,
+      @tiempo_maximo_cliente_ms
     )
   end
 
   # Es un cast: el Vuelo no espera ni depende del Usuario. Si el usuario no existe, el mensaje se
-  # pierde sin aviso.
+  # pierde sin aviso. Si no se puede guardar, el Usuario lo reintenta cada 1 s.
   # datos_compra: vuelo_nombre, vuelo_origen, vuelo_destino, vuelo_fecha_salida,
   # vuelo_hora_salida y asientos_asignados (%{ventana: n, pasillo: n, centro: n}).
   def notificar_compra_confirmada(usuario_id, datos_compra) do
     GenServer.cast(
-      {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
+      nombre_del_proceso(usuario_id),
       {:notificar_compra_confirmada, datos_compra}
     )
   end
@@ -120,201 +125,352 @@ defmodule AlwaysThursday.Usuario.Usuario do
   # vuelo_hora_salida y motivo_cancelacion (:vencio_oferta o :asientos_agotados).
   def notificar_reserva_cancelada(usuario_id, datos_cancelacion) do
     GenServer.cast(
-      {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
+      nombre_del_proceso(usuario_id),
       {:notificar_reserva_cancelada, datos_cancelacion}
     )
   end
 
+  defp nombre_del_proceso(usuario_id) do
+    {:via, Horde.Registry, {AlwaysThursday.HordeUsuarioRegistry, usuario_id}}
+  end
+
+  # ---------------------------------------------------------------------------------------------
+  # Callbacks: creación y restauración
+  # ---------------------------------------------------------------------------------------------
+
+  # Igual que en Vuelo: con copias, Horde lo está relanzando y restaura; sin copias, es nuevo.
+  def init({usuario_id, mail_usuario}) do
+    if UsuarioRespaldo.tiene_copias?(usuario_id) do
+      estado_proceso = %{
+        restaurando: true,
+        usuario_id: usuario_id,
+        usuario: nil,
+        avisos_por_guardar: []
+      }
+
+      {:ok, estado_proceso, {:continue, :restaurar}}
+    else
+      crear_usuario_nuevo(usuario_id, mail_usuario)
+    end
+  end
+
+  def handle_continue(:restaurar, estado_proceso) do
+    restaurar(estado_proceso)
+  end
+
+  # ---------------------------------------------------------------------------------------------
+  # Callbacks: pedidos
+  # ---------------------------------------------------------------------------------------------
+
+  # Mientras restaura, contesta a todo el mismo error que una escritura sin mayoría.
+  def handle_call(_pedido, _from, %{restaurando: true} = estado_proceso) do
+    {:reply, {:error, :no_disponible}, estado_proceso}
+  end
+
   # start_child espera solo al init del interés; su escaneo (que llama a este Usuario) corre después,
   # en handle_continue, así que no hay deadlock.
-  def handle_call({:agregar_interes_vuelo, datos_interes}, _from, estado) do
+  def handle_call({:agregar_interes_vuelo, datos_interes}, _from, estado_proceso) do
     interes_vuelo_id = Uniq.UUID.uuid7()
     datos_interes_con_id = Map.put(datos_interes, :interes_vuelo_id, interes_vuelo_id)
 
-    case InteresVueloSupervisor.start_interes_vuelo(datos_interes_con_id) do
+    case HordeInteresVueloSupervisor.start_interes_vuelo(datos_interes_con_id) do
       {:ok, _pid_interes} ->
-        {:reply, {:ok, interes_vuelo_id}, estado}
+        {:reply, {:ok, interes_vuelo_id}, estado_proceso}
 
       {:error, motivo} ->
-        {:reply, {:error, motivo}, estado}
+        {:reply, {:error, motivo}, estado_proceso}
     end
   end
 
-  def handle_call({:eliminar_interes_vuelo, interes_vuelo_id}, _from, estado) do
-    resultado_busqueda = Registry.lookup(AlwaysThursday.InteresVueloRegistry, interes_vuelo_id)
+  def handle_call({:eliminar_interes_vuelo, interes_vuelo_id}, _from, estado_proceso) do
+    resultado_busqueda =
+      Horde.Registry.lookup(AlwaysThursday.HordeInteresVueloRegistry, interes_vuelo_id)
 
     case resultado_busqueda do
       [{pid_interes, datos_registrados}] ->
-        if datos_registrados.usuario_id == estado.usuario_id do
-          resultado_baja = DynamicSupervisor.terminate_child(InteresVueloSupervisor, pid_interes)
+        if datos_registrados.usuario_id == estado_proceso.usuario_id do
+          resultado_baja = HordeInteresVueloSupervisor.terminar_interes_vuelo(pid_interes)
 
           case resultado_baja do
-            :ok -> {:reply, :ok, estado}
+            :ok -> {:reply, :ok, estado_proceso}
             # El interés murió entre el lookup y el terminate_child.
-            {:error, :not_found} -> {:reply, {:error, :no_encontrado}, estado}
+            {:error, :not_found} -> {:reply, {:error, :no_encontrado}, estado_proceso}
           end
         else
           # Es de otro usuario: se responde igual que si no existiera.
-          {:reply, {:error, :no_encontrado}, estado}
+          {:reply, {:error, :no_encontrado}, estado_proceso}
         end
 
       [] ->
-        {:reply, {:error, :no_encontrado}, estado}
+        {:reply, {:error, :no_encontrado}, estado_proceso}
     end
   end
 
-  def handle_call(:obtener_intereses_vuelos, _from, estado) do
-    # Especificación de búsqueda (match spec) para Registry.select/2. Cada entrada del registry
-    # es {clave, pid, valor}; acá clave = interes_vuelo_id y valor = datos del interés.
+  def handle_call(:obtener_intereses_vuelos, _from, estado_proceso) do
+    # Especificación de búsqueda (match spec) para Horde.Registry.select/2 (mismo formato que
+    # Registry.select/2). Cada entrada es {clave, pid, valor}; acá clave = interes_vuelo_id y
+    # valor = datos del interés.
     #   patrón:    {:"$1", :_, :"$2"}  -> guarda la clave en $1, ignora el pid, guarda el valor en $2
     #   condición: $2.usuario_id == el usuario de este proceso
     #   resultado: la tupla {$1, $2}
     patron = {:"$1", :_, :"$2"}
-    condiciones = [{:==, {:map_get, :usuario_id, :"$2"}, estado.usuario_id}]
+    condiciones = [{:==, {:map_get, :usuario_id, :"$2"}, estado_proceso.usuario_id}]
     resultado = [{{:"$1", :"$2"}}]
 
     entradas_del_usuario =
-      Registry.select(AlwaysThursday.InteresVueloRegistry, [{patron, condiciones, resultado}])
+      Horde.Registry.select(AlwaysThursday.HordeInteresVueloRegistry, [
+        {patron, condiciones, resultado}
+      ])
 
     intereses =
       Enum.map(entradas_del_usuario, fn {interes_vuelo_id, datos_interes} ->
         Map.put(datos_interes, :interes_vuelo_id, interes_vuelo_id)
       end)
 
-    {:reply, intereses, estado}
+    {:reply, intereses, estado_proceso}
   end
 
-  def handle_call({:notificar_vuelo_coincidente, datos_vuelo}, _from, estado) do
-    mail =
-      armar_mail(
-        estado.mail_usuario,
-        "Apareció un vuelo que coincide con tu interés",
-        [
-          "Origen: #{datos_vuelo.vuelo_origen}",
-          "Destino: #{datos_vuelo.vuelo_destino}",
-          "Fecha de salida: #{Date.to_iso8601(datos_vuelo.vuelo_fecha_salida)}",
-          "Hora de salida: #{Time.to_iso8601(datos_vuelo.vuelo_hora_salida)}",
-          "Vuelo: #{datos_vuelo.vuelo_nombre}"
-        ]
-      )
+  # Primero se guarda con quórum; el mail sale solo si se confirmó.
+  def handle_call({:notificar_vuelo_coincidente, datos_vuelo}, _from, estado_proceso) do
+    usuario = estado_proceso.usuario
+    vuelos_actualizados = [datos_vuelo | usuario.vuelos_coincidentes]
+    usuario_con_aviso = %{usuario | vuelos_coincidentes: vuelos_actualizados}
 
-    # Primero se encarga el Task. El :ok de este call significa eso, no que el SMTP ya haya contestado.
-    case EnvioMailSupervisor.start_envio(mail) do
-      {:ok, _pid_envio} ->
-        vuelos_actualizados = [datos_vuelo | estado.vuelos_coincidentes]
-        nuevo_estado = %{estado | vuelos_coincidentes: vuelos_actualizados}
-        UsuarioRespaldo.guardar_estado(estado.usuario_id, nuevo_estado)
-        {:reply, :ok, nuevo_estado}
+    case escribir_con_quorum(estado_proceso, usuario_con_aviso) do
+      {:rechazado, estado_sin_cambios} ->
+        {:reply, {:error, :no_disponible}, estado_sin_cambios}
 
-      {:error, motivo} ->
-        {:reply, {:error, motivo}, estado}
+      {:confirmado, estado_confirmado} ->
+        mail = armar_mail_vuelo_coincidente(usuario.mail_usuario, datos_vuelo)
+
+        # El :ok de este call significa que el Task del mail ya arrancó, no que el SMTP contestó.
+        case EnvioMailSupervisor.start_envio(mail) do
+          {:ok, _pid_envio} -> {:reply, :ok, estado_confirmado}
+          {:error, motivo} -> {:reply, {:error, motivo}, estado_confirmado}
+        end
     end
   end
 
-  def handle_call(:obtener_vuelos_coincidentes, _from, estado) do
-    {:reply, estado.vuelos_coincidentes, estado}
+  def handle_call(:obtener_vuelos_coincidentes, _from, estado_proceso) do
+    {:reply, estado_proceso.usuario.vuelos_coincidentes, estado_proceso}
   end
 
-  def handle_cast({:notificar_compra_confirmada, datos_compra}, estado) do
-    asientos = datos_compra.asientos_asignados
+  # ---------------------------------------------------------------------------------------------
+  # Callbacks: avisos por cast
+  # ---------------------------------------------------------------------------------------------
 
-    mail =
-      armar_mail(
-        estado.mail_usuario,
-        "Compra confirmada: vuelo #{datos_compra.vuelo_nombre}",
-        lineas_datos_vuelo(datos_compra) ++
-          [
-            "Ventana: #{asientos.ventana}",
-            "Pasillo: #{asientos.pasillo}",
-            "Centro: #{asientos.centro}"
-          ]
+  def handle_cast({:notificar_compra_confirmada, datos_compra}, estado_proceso) do
+    estado_actualizado = procesar_aviso(estado_proceso, {:compra_confirmada, datos_compra})
+    {:noreply, estado_actualizado}
+  end
+
+  def handle_cast({:notificar_reserva_cancelada, datos_cancelacion}, estado_proceso) do
+    estado_actualizado =
+      procesar_aviso(estado_proceso, {:reserva_cancelada, datos_cancelacion})
+
+    {:noreply, estado_actualizado}
+  end
+
+  def handle_info(:reintentar_restauracion, estado_proceso) do
+    restaurar(estado_proceso)
+  end
+
+  # Vuelve a intentar guardar, en orden, los avisos que quedaron pendientes.
+  def handle_info(:reintentar_avisos, estado_proceso) do
+    if estado_proceso.restaurando do
+      Process.send_after(self(), :reintentar_avisos, @espera_entre_reintentos_ms)
+      {:noreply, estado_proceso}
+    else
+      avisos_pendientes = estado_proceso.avisos_por_guardar
+      estado_sin_pendientes = %{estado_proceso | avisos_por_guardar: []}
+
+      estado_final =
+        Enum.reduce(avisos_pendientes, estado_sin_pendientes, fn aviso, estado_acumulado ->
+          procesar_aviso(estado_acumulado, aviso)
+        end)
+
+      {:noreply, estado_final}
+    end
+  end
+
+  # ---------------------------------------------------------------------------------------------
+  # Avisos por cast: escribir, y recién ahí mandar el mail
+  # ---------------------------------------------------------------------------------------------
+
+  # aviso: {:compra_confirmada, datos_compra} o {:reserva_cancelada, datos_cancelacion}.
+  # Si no se puede guardar (restaurando o sin mayoría), queda en avisos_por_guardar y se programa
+  # un reintento (solo si no había otros pendientes: si había, ya hay uno programado).
+  defp procesar_aviso(estado_proceso, aviso) do
+    if estado_proceso.restaurando do
+      dejar_aviso_pendiente(estado_proceso, aviso)
+    else
+      usuario_con_aviso = agregar_aviso_al_usuario(estado_proceso.usuario, aviso)
+
+      case escribir_con_quorum(estado_proceso, usuario_con_aviso) do
+        {:confirmado, estado_confirmado} ->
+          mail = armar_mail_del_aviso(estado_confirmado.usuario.mail_usuario, aviso)
+
+          # Let it crash: si no se pudo encargar el mail, no hay a quién responderle (es un cast).
+          {:ok, _pid_envio} = EnvioMailSupervisor.start_envio(mail)
+          estado_confirmado
+
+        {:rechazado, estado_sin_cambios} ->
+          dejar_aviso_pendiente(estado_sin_cambios, aviso)
+      end
+    end
+  end
+
+  defp dejar_aviso_pendiente(estado_proceso, aviso) do
+    if estado_proceso.avisos_por_guardar == [] do
+      Process.send_after(self(), :reintentar_avisos, @espera_entre_reintentos_ms)
+    end
+
+    avisos_actualizados = estado_proceso.avisos_por_guardar ++ [aviso]
+    %{estado_proceso | avisos_por_guardar: avisos_actualizados}
+  end
+
+  defp agregar_aviso_al_usuario(usuario, {:compra_confirmada, datos_compra}) do
+    %{usuario | compras_confirmadas: [datos_compra | usuario.compras_confirmadas]}
+  end
+
+  defp agregar_aviso_al_usuario(usuario, {:reserva_cancelada, datos_cancelacion}) do
+    %{usuario | reservas_canceladas: [datos_cancelacion | usuario.reservas_canceladas]}
+  end
+
+  # ---------------------------------------------------------------------------------------------
+  # Creación y restauración
+  # ---------------------------------------------------------------------------------------------
+
+  defp crear_usuario_nuevo(usuario_id, mail_usuario) do
+    usuario_inicial = %{
+      usuario_id: usuario_id,
+      mail_usuario: mail_usuario,
+      vuelos_coincidentes: [],
+      compras_confirmadas: [],
+      reservas_canceladas: [],
+      # {época, nodo, contador}: la creación es la primera escritura de la época 1.
+      version: {1, node(), 1}
+    }
+
+    nodos_conectados = [node() | Node.list()]
+
+    nodos_con_copia =
+      UsuarioRespaldo.crear_copias_en_nodos(
+        usuario_id,
+        usuario_inicial,
+        nodos_conectados,
+        @tiempo_maximo_escritura_ms
       )
 
-    # Let it crash: si no se pudo encargar el mail, no hay a quién responderle (es un cast).
-    # El Usuario se reinicia y pierde su historial de avisos.
-    {:ok, _pid_envio} = EnvioMailSupervisor.start_envio(mail)
+    if hay_mayoria?(nodos_con_copia) do
+      estado_proceso = %{
+        restaurando: false,
+        usuario_id: usuario_id,
+        usuario: usuario_inicial,
+        avisos_por_guardar: []
+      }
 
-    compras_actualizadas = [datos_compra | estado.compras_confirmadas]
-    nuevo_estado = %{estado | compras_confirmadas: compras_actualizadas}
-    UsuarioRespaldo.guardar_estado(estado.usuario_id, nuevo_estado)
-    {:noreply, nuevo_estado}
+      {:ok, estado_proceso}
+    else
+      {:stop, :no_disponible}
+    end
   end
 
-  def handle_cast({:notificar_reserva_cancelada, datos_cancelacion}, estado) do
+  defp restaurar(estado_proceso) do
+    usuario_id = estado_proceso.usuario_id
+    estados_leidos = UsuarioRespaldo.leer_copias(usuario_id, @tiempo_maximo_restauracion_ms)
+
+    nodos_que_contestaron =
+      Enum.uniq(Enum.map(estados_leidos, fn {nodo, _estado_usuario} -> nodo end))
+
+    if hay_mayoria?(length(nodos_que_contestaron)) do
+      usuario_mas_reciente = UsuarioRespaldo.estado_mas_reciente(estados_leidos)
+      {epoca_mas_alta, _nodo, _contador} = usuario_mas_reciente.version
+      usuario_restaurado = %{usuario_mas_reciente | version: {epoca_mas_alta + 1, node(), 0}}
+      {:noreply, %{estado_proceso | restaurando: false, usuario: usuario_restaurado}}
+    else
+      Process.send_after(self(), :reintentar_restauracion, @espera_entre_reintentos_ms)
+      {:noreply, estado_proceso}
+    end
+  end
+
+  # ---------------------------------------------------------------------------------------------
+  # Escritura con quórum (igual que en Vuelo)
+  # ---------------------------------------------------------------------------------------------
+
+  defp escribir_con_quorum(estado_proceso, usuario_cambiado) do
+    {epoca, nodo, contador} = estado_proceso.usuario.version
+    version_nueva = {epoca, nodo, contador + 1}
+    usuario_con_version = %{usuario_cambiado | version: version_nueva}
+
+    nodos_que_guardaron =
+      UsuarioRespaldo.guardar_en_copias(
+        estado_proceso.usuario_id,
+        usuario_con_version,
+        @tiempo_maximo_escritura_ms
+      )
+
+    if hay_mayoria?(nodos_que_guardaron) do
+      {:confirmado, %{estado_proceso | usuario: usuario_con_version}}
+    else
+      usuario_sin_cambios = %{estado_proceso.usuario | version: version_nueva}
+      {:rechazado, %{estado_proceso | usuario: usuario_sin_cambios}}
+    end
+  end
+
+  # Igual que en Vuelo: la lista de miembros se le pide al registry, no al supervisor Horde (que
+  # ejecuta el init de este proceso y se bloquearía).
+  defp hay_mayoria?(cantidad_de_nodos) do
+    miembros = Horde.Cluster.members(AlwaysThursday.HordeUsuarioRegistry)
+    cantidad_de_nodos > div(length(miembros), 2)
+  end
+
+  # ---------------------------------------------------------------------------------------------
+  # Armado de mails (solo texto, una línea por dato, fechas y horas en ISO)
+  # ---------------------------------------------------------------------------------------------
+
+  defp armar_mail_vuelo_coincidente(mail_usuario, datos_vuelo) do
+    armar_mail(
+      mail_usuario,
+      "Apareció un vuelo que coincide con tu interés",
+      [
+        "Origen: #{datos_vuelo.vuelo_origen}",
+        "Destino: #{datos_vuelo.vuelo_destino}",
+        "Fecha de salida: #{Date.to_iso8601(datos_vuelo.vuelo_fecha_salida)}",
+        "Hora de salida: #{Time.to_iso8601(datos_vuelo.vuelo_hora_salida)}",
+        "Vuelo: #{datos_vuelo.vuelo_nombre}"
+      ]
+    )
+  end
+
+  defp armar_mail_del_aviso(mail_usuario, {:compra_confirmada, datos_compra}) do
+    asientos = datos_compra.asientos_asignados
+
+    armar_mail(
+      mail_usuario,
+      "Compra confirmada: vuelo #{datos_compra.vuelo_nombre}",
+      lineas_datos_vuelo(datos_compra) ++
+        [
+          "Ventana: #{asientos.ventana}",
+          "Pasillo: #{asientos.pasillo}",
+          "Centro: #{asientos.centro}"
+        ]
+    )
+  end
+
+  defp armar_mail_del_aviso(mail_usuario, {:reserva_cancelada, datos_cancelacion}) do
     texto_motivo =
       case datos_cancelacion.motivo_cancelacion do
         :vencio_oferta -> "Venció el tiempo de oferta"
         :asientos_agotados -> "Se vendieron todos los asientos"
       end
 
-    mail =
-      armar_mail(
-        estado.mail_usuario,
-        "Tu reserva fue cancelada: vuelo #{datos_cancelacion.vuelo_nombre}",
-        ["Motivo: #{texto_motivo}"] ++ lineas_datos_vuelo(datos_cancelacion)
-      )
-
-    # Let it crash, igual que en la compra confirmada.
-    {:ok, _pid_envio} = EnvioMailSupervisor.start_envio(mail)
-
-    cancelaciones_actualizadas = [datos_cancelacion | estado.reservas_canceladas]
-    nuevo_estado = %{estado | reservas_canceladas: cancelaciones_actualizadas}
-    UsuarioRespaldo.guardar_estado(estado.usuario_id, nuevo_estado)
-    {:noreply, nuevo_estado}
+    armar_mail(
+      mail_usuario,
+      "Tu reserva fue cancelada: vuelo #{datos_cancelacion.vuelo_nombre}",
+      ["Motivo: #{texto_motivo}"] ++ lineas_datos_vuelo(datos_cancelacion)
+    )
   end
-
-  # El único proceso que monitorea el Usuario es su respaldo. Si se cayó, se crea uno nuevo con el
-  # estado actual.
-  def handle_info({:DOWN, _referencia_monitor, :process, _pid_respaldo, _motivo}, estado) do
-    crear_respaldo(estado)
-    {:noreply, estado}
-  end
-
-  # ---------------------------------------------------------------------------------------------
-  # Respaldo
-  # ---------------------------------------------------------------------------------------------
-
-  # Igual que en Vuelo: si el Registry de respaldos se está reiniciando, espera y vuelve a buscar.
-  defp buscar_respaldo(usuario_id) do
-    resultado =
-      try do
-        UsuarioRespaldo.buscar(usuario_id)
-      rescue
-        ArgumentError -> :registro_no_disponible
-      end
-
-    case resultado do
-      :registro_no_disponible ->
-        Process.sleep(@espera_entre_intentos_respaldo_ms)
-        buscar_respaldo(usuario_id)
-
-      encontrado_o_no ->
-        encontrado_o_no
-    end
-  end
-
-  # Igual que en Vuelo: si el supervisor de respaldos no está, espera y reintenta, sin límite.
-  defp crear_respaldo(estado) do
-    resultado =
-      try do
-        UsuarioRespaldoSupervisor.start_respaldo(estado.usuario_id, estado)
-      catch
-        :exit, _motivo -> :supervisor_no_disponible
-      end
-
-    case resultado do
-      {:ok, pid_respaldo} ->
-        Process.monitor(pid_respaldo)
-
-      _no_se_pudo_crear ->
-        Process.sleep(@espera_entre_intentos_respaldo_ms)
-        crear_respaldo(estado)
-    end
-  end
-
-  # ---------------------------------------------------------------------------------------------
-  # Armado de mails (solo texto, una línea por dato, fechas y horas en ISO)
-  # ---------------------------------------------------------------------------------------------
 
   defp lineas_datos_vuelo(datos) do
     [

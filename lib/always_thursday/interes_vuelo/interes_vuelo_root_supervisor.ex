@@ -1,14 +1,13 @@
 defmodule AlwaysThursday.InteresVuelo.InteresVueloRootSupervisor do
   @moduledoc """
-  Agrupa el PubSub con los procesos que se suscriben a él.
+  Agrupa el PubSub con el Horde de los intereses, que son los que se suscriben a él.
 
-  Usa `:rest_for_one`: si se cae el PubSub, se reinician también el registry y el
-  supervisor de intereses; si se cae el registry, se reinicia el supervisor de intereses.
-  Así no quedan intereses vivos sin suscripción o sin nombre registrado.
+  Usa `:rest_for_one`: si se cae el PubSub, mueren todos los intereses del nodo (cada suscriptor
+  queda con `link` al registry del PubSub, verificado), y se reinician también el registry y el
+  supervisor Horde de intereses. Como ese supervisor usa `:passive`, Horde muda los intereses del
+  nodo a los otros nodos sin perderlos (verificado con 3 nodos, ver `docs/distribucion-en-curso.md`).
 
-  Al reiniciarse, el `InteresVueloSupervisor` vuelve vacío (un `DynamicSupervisor` no
-  recuerda a sus hijos), por lo que los intereses existentes se pierden. La persistencia
-  quedó para la etapa distribuida.
+  Presupuesto de reinicios: el de por defecto (3 en 5 s).
   """
   use Supervisor
 
@@ -17,10 +16,16 @@ defmodule AlwaysThursday.InteresVuelo.InteresVueloRootSupervisor do
   end
 
   def init(_args) do
+    nodos_miembros = Application.fetch_env!(:always_thursday, :miembros_cluster)
+
+    miembros_registry =
+      Enum.map(nodos_miembros, fn nodo -> {AlwaysThursday.HordeInteresVueloRegistry, nodo} end)
+
     children = [
       {Phoenix.PubSub, name: AlwaysThursday.PubSub},
-      {Registry, keys: :unique, name: AlwaysThursday.InteresVueloRegistry},
-      {AlwaysThursday.InteresVuelo.InteresVueloSupervisor, []}
+      {Horde.Registry,
+       name: AlwaysThursday.HordeInteresVueloRegistry, keys: :unique, members: miembros_registry},
+      {AlwaysThursday.HordeInteresVueloSupervisor, []}
     ]
 
     Supervisor.init(children, strategy: :rest_for_one)

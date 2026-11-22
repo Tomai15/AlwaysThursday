@@ -5,6 +5,9 @@ defmodule AlwaysThursdayWeb.VueloController do
     * `POST /api/vuelos` crea un vuelo. Responde 201 con el vuelo creado, o 400 con todos los errores.
     * `GET /api/vuelos/:vuelo_id` devuelve un vuelo. Si no existe (o ya cerró), 404.
 
+  Si el sistema no puede atender el pedido (sin mayoría de nodos, o el vuelo se está
+  restaurando), 503.
+
   Valida todo antes de llamar a la fachada, para que nada inválido llegue al sistema.
   """
   use Phoenix.Controller, formats: [:json]
@@ -13,11 +16,20 @@ defmodule AlwaysThursdayWeb.VueloController do
   def crear(conn, parametros) do
     case validar_vuelo(parametros) do
       {:ok, datos_vuelo} ->
-        {:ok, vuelo_id} = AlwaysThursday.crear_vuelo(datos_vuelo)
-        {:ok, vuelo_creado} = AlwaysThursday.obtener_vuelo(vuelo_id)
+        case AlwaysThursday.crear_vuelo(datos_vuelo) do
+          {:ok, vuelo_id} ->
+            case AlwaysThursday.obtener_vuelo(vuelo_id) do
+              {:ok, vuelo_creado} ->
+                conn_con_estado = put_status(conn, 201)
+                json(conn_con_estado, vuelo_a_json(vuelo_creado))
 
-        conn_con_estado = put_status(conn, 201)
-        json(conn_con_estado, vuelo_a_json(vuelo_creado))
+              {:error, :no_disponible} ->
+                responder_no_disponible(conn)
+            end
+
+          {:error, :no_disponible} ->
+            responder_no_disponible(conn)
+        end
 
       {:error, errores} ->
         conn_con_estado = put_status(conn, 400)
@@ -34,7 +46,16 @@ defmodule AlwaysThursdayWeb.VueloController do
       {:error, :vuelo_inexistente} ->
         conn_con_estado = put_status(conn, 404)
         json(conn_con_estado, %{errors: %{vuelo_id: "no existe"}})
+
+      {:error, :no_disponible} ->
+        responder_no_disponible(conn)
     end
+  end
+
+  # Sin mayoría, restaurando o cerrando: el sistema no puede atender el pedido ahora.
+  defp responder_no_disponible(conn) do
+    conn_con_estado = put_status(conn, 503)
+    json(conn_con_estado, %{errors: %{motivo: "no disponible, reintentá más tarde"}})
   end
 
   # ---------------------------------------------------------------------------------------------

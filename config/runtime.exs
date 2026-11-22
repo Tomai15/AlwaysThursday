@@ -82,6 +82,23 @@ if config_env() != :test do
          ] ++ opciones_cifrado
 end
 
+# Puerto HTTP: número final del nombre del nodo + 4000 (nodo2@maquina -> 4002). Sin nombre
+# (nonode@nohost) o sin número final -> 4000. Ver docs/decisiones.md (2026-11-15).
+nombre_del_nodo = Atom.to_string(node())
+[parte_antes_de_la_arroba | _resto] = String.split(nombre_del_nodo, "@")
+
+puerto_http =
+  case Regex.run(~r/(\d+)$/, parte_antes_de_la_arroba) do
+    [_coincidencia_completa, numero_texto] -> 4000 + String.to_integer(numero_texto)
+    nil -> 4000
+  end
+
+# En dev escucha en 0.0.0.0 (todas las interfaces): dentro de un contenedor, 127.0.0.1 no se ve
+# desde afuera.
+if config_env() == :dev do
+  config :always_thursday, AlwaysThursdayWeb.Endpoint, http: [ip: {0, 0, 0, 0}, port: puerto_http]
+end
+
 if config_env() == :prod do
   secret_key_base =
     System.get_env("SECRET_KEY_BASE") ||
@@ -91,7 +108,7 @@ if config_env() == :prod do
       """
 
   config :always_thursday, AlwaysThursdayWeb.Endpoint,
-    http: [ip: {0, 0, 0, 0}, port: 4000],
+    http: [ip: {0, 0, 0, 0}, port: puerto_http],
     secret_key_base: secret_key_base,
     server: true
 end

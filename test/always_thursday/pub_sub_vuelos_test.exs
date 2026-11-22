@@ -2,15 +2,15 @@ defmodule AlwaysThursday.PubSubVuelosTest do
   use ExUnit.Case
 
   alias AlwaysThursday.Usuario.Usuario
-  alias AlwaysThursday.Usuario.UsuarioSupervisor
-  alias AlwaysThursday.InteresVuelo.InteresVueloSupervisor
+  alias AlwaysThursday.HordeUsuarioSupervisor
+  alias AlwaysThursday.HordeInteresVueloSupervisor
 
   # La app ya levanta el árbol completo; cada test usa rutas únicas para no pisarse.
   setup do
     numero_unico = System.unique_integer([:positive])
 
     {:ok, usuario_id} =
-      UsuarioSupervisor.start_usuario("usuario-#{numero_unico}@test.local")
+      HordeUsuarioSupervisor.start_usuario("usuario-#{numero_unico}@test.local")
 
     %{
       numero_unico: numero_unico,
@@ -30,7 +30,7 @@ defmodule AlwaysThursday.PubSubVuelosTest do
       end
 
     {:ok, vuelo_id} =
-      AlwaysThursday.Vuelo.Supervisor.start_vuelo(%{
+      AlwaysThursday.HordeVueloSupervisor.start_vuelo(%{
         vuelo_nombre: "AT#{contexto.numero_unico}",
         vuelo_avion: "A320",
         vuelo_origen: contexto.origen,
@@ -52,7 +52,7 @@ defmodule AlwaysThursday.PubSubVuelosTest do
 
   defp crear_interes(contexto, fecha, mes) do
     {:ok, pid_interes} =
-      InteresVueloSupervisor.start_interes_vuelo(%{
+      HordeInteresVueloSupervisor.start_interes_vuelo(%{
         interes_vuelo_id:
           "interes-#{contexto.numero_unico}-#{System.unique_integer([:positive])}",
         usuario_id: contexto.usuario_id,

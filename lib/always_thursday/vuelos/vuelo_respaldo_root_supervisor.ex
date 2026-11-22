@@ -1,10 +1,9 @@
 defmodule AlwaysThursday.VueloRespaldoRootSupervisor do
   @moduledoc """
-  Agrupa el Registry de los respaldos de vuelos con su supervisor.
+  Agrupa el supervisor de las copias de vuelos de este nodo con su sincronizador.
 
-  Usa `:rest_for_one`: si se cae el Registry, se reinicia también el supervisor y mueren todos
-  los respaldos, así no quedan respaldos vivos sin nombre. Cada `Vuelo` recibe el `:DOWN` de su
-  respaldo y crea uno nuevo con su estado actual.
+  Usa `:rest_for_one`: si se cae el supervisor de copias (y con él todas las copias del nodo), se
+  reinicia también el sincronizador, que al arrancar vuelve a crear las copias que faltan.
   """
   use Supervisor
 
@@ -14,8 +13,8 @@ defmodule AlwaysThursday.VueloRespaldoRootSupervisor do
 
   def init(_args) do
     children = [
-      {Registry, keys: :unique, name: AlwaysThursday.VueloRespaldoRegistry},
-      {AlwaysThursday.VueloRespaldoSupervisor, []}
+      {AlwaysThursday.VueloRespaldoSupervisor, []},
+      {AlwaysThursday.VueloSincronizador, []}
     ]
 
     Supervisor.init(children, strategy: :rest_for_one)

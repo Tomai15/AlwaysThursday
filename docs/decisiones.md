@@ -1232,3 +1232,109 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Opciones consideradas:** mismo mecanismo en escritura, restauración y sincronizador; solo escritura y restauración; solo escritura.
 - **Elegida:** el mismo mecanismo en los tres lugares. Como el sincronizador vive en `CopiasRootSupervisor`, los dos `Task.Supervisor` (`AlwaysThursday.VueloTareasSupervisor`, `AlwaysThursday.Usuario.UsuarioTareasSupervisor`) pasan a ir en la raíz **antes de `CopiasRootSupervisor`** (reemplaza "antes de cada Horde"). Restauración: espera hasta 5 s; escritura: hasta 1 s.
 - **Motivo:** pendiente.
+
+## 2026-11-22 — Dependencias de la distribución con versión exacta
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** hay que agregar `horde` y `libcluster`. El comportamiento de Horde 0.10.0 se verificó con nodos reales (incluido el bug del apagado de la minoría).
+- **Opciones consideradas:** versión exacta; `~>` (acepta parches o menores).
+- **Elegida:** versiones exactas: `{:horde, "0.10.0"}` (la verificada con nodos reales) y `{:libcluster, "3.4.1"}` (última 3.4.x; no se probó ninguna versión de libcluster, se eligió la de más rodaje frente a la 3.6.0 recién salida).
+- **Motivo:** "para que no aparezcan cambios".
+
+## 2026-11-22 — Un único error para escritura sin mayoría, "restaurando" y "cerrando"
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el `Vuelo`/`Usuario` contesta error cuando una escritura no junta mayoría, mientras está "restaurando" y (el `Vuelo`) mientras está "cerrando" sin mayoría para la lápida.
+- **Opciones consideradas:** un solo error para las tres; uno para sin mayoría/restaurando y otro para cerrando.
+- **Elegida:** un solo error, `{:error, :no_disponible}`, que la API devuelve como **503 Service Unavailable**. Contra asumido: el cliente no distingue un vuelo que está cerrando (no se va a resolver) de una indisponibilidad transitoria.
+- **Motivo:** pendiente.
+
+## 2026-11-22 — Fase del vuelo en el estado (lápida) y avisos pendientes del InteresVuelo
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** la lápida necesita marcar el vuelo cerrado (y el "cerrando" cuando no junta mayoría); el reintento del aviso del `InteresVuelo` necesita guardar qué avisos faltan.
+- **Opciones consideradas:** lápida con `cerrado: true` o con un campo de fase; avisos pendientes como mapa con los datos del vuelo o como `MapSet` de ids (volviendo a pedir los datos al `Vuelo`).
+- **Elegida:** campo `estado_vuelo` con `:abierto | :cerrando | :cerrado` en el estado del `Vuelo`; `avisos_pendientes: %{vuelo_id => datos_del_vuelo}` en el estado del `InteresVuelo`.
+- **Motivo:** pendiente.
+
+## 2026-11-22 — La lista fija de miembros se escribe a mano en `config/dev.exs`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el quórum propio necesita una lista fija de miembros (decidido el 2026-11-14); faltaba dónde se escribe. Los nombres de nodo llevan el host de la máquina.
+- **Opciones consideradas:** variable de entorno en `runtime.exs`; nombres fijos `nodo1..nodoN` con el host de `node()`; hardcodeada en `config/dev.exs`.
+- **Elegida:** hardcodeada en `config/dev.exs`: `[:"nodo1@PC-masterRaceV2", :"nodo2@PC-masterRaceV2", :"nodo3@PC-masterRaceV2"]` (puertos 4001-4003). La lista se exige siempre: `config/test.exs` tiene la suya, `[:nonode@nohost]` (cluster de 1, sin caso especial en el código). Para sumar un nodo en runtime se agrega a la lista y se lo levanta; los demás no se reinician. Contra asumido: cada integrante la edita con su host y queda distinta en cada máquina.
+- **Motivo:** "es lo más simple".
+
+## 2026-11-22 — Las copias pasan de `Agent` a `GenServer` (reabre "Una copia del estado en cada nodo, un Agent por vuelo/usuario")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** la copia tiene que guardar solo versiones mayores y contestar si guardó (voto del quórum), unirse al grupo `:pg` y copiar la versión más alta al arrancar, y terminar sola al recibir un estado cerrado (lápida). Un `Agent` no puede terminarse desde la función que ejecuta.
+- **Opciones consideradas:** seguir con `Agent` (las copias cerradas las detiene el `Vuelo` o el sincronizador); pasar a `GenServer`.
+- **Elegida:** `VueloRespaldo` y `UsuarioRespaldo` pasan a ser `GenServer` (uno por vuelo/usuario por nodo, igual que antes).
+- **Motivo:** "para nosotros es lo mismo, si hay que escribir más código se escribe".
+
+## 2026-11-22 — Nombres de los grupos `:pg`: `{:vuelo, vuelo_id}` y `{:usuario, usuario_id}`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** vuelos y usuarios comparten el scope `AlwaysThursday.GruposDeCopias`; cada sincronizador tiene que reconocer los grupos de su entidad en `:pg.which_groups`.
+- **Opciones consideradas:** tupla con la entidad; solo el id.
+- **Elegida:** `{:vuelo, vuelo_id}` y `{:usuario, usuario_id}`.
+- **Motivo:** pendiente.
+
+## 2026-11-22 — Crear un vuelo/usuario sin mayoría: el `init` devuelve `{:stop, ...}`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** la creación de las copias en el `init` es la primera escritura con quórum y puede no juntar mayoría.
+- **Opciones consideradas:** el `init` devuelve `{:stop, :no_disponible}` (el cliente recibe 503); arrancar igual y quedar "restaurando".
+- **Elegida:** el `init` devuelve `{:stop, :no_disponible}`; la creación falla con `{:error, :no_disponible}` (503). Las copias que se hayan creado quedan huérfanas.
+- **Motivo:** "las copias huérfanas no molestan a nadie".
+
+## 2026-11-22 — Usuario: primero la escritura con quórum, después el mail; los avisos por `cast` reintentan cada 1 s
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el `Usuario` mandaba el mail y después guardaba el aviso; ahora guardar es una escritura con quórum que puede fallar. `notificar_compra_confirmada` y `notificar_reserva_cancelada` son `cast`: no hay a quién contestarle un error.
+- **Opciones consideradas:** (D1) escribir primero y mandar el mail solo con mayoría; dejar el orden actual. (D2) mandar el mail igual y perder el registro; reintentar la escritura cada 1 s; no mandar el mail.
+- **Elegida:** en los tres avisos, primero se escribe con quórum y el mail sale solo si juntó mayoría. Los avisos por `cast` que no se pueden guardar (sin mayoría o "restaurando") quedan pendientes en el estado del `Usuario` y se reintentan **cada 1 s**; cuando se guardan, sale el mail. Contra asumido: los pendientes se pierden si el `Usuario` se reinicia.
+- **Motivo:** pendiente.
+
+## 2026-11-22 — Detalles de implementación de la replicación
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** al bajar a código la replicación aparecieron detalles sin definir.
+- **Opciones consideradas y elegidas:**
+  - Valor de "sin límite" en `HordeVueloSupervisor`/`HordeUsuarioSupervisor` (1 000 000 o 10 000 en 1 s): **`max_restarts: 10_000`, `max_seconds: 1`**.
+  - Estado del proceso `Vuelo`/`Usuario` (dos formas, o siempre la misma): **siempre `%{restaurando: bool, vuelo: mapa_o_nil, ...}`** (en el `Usuario`, `usuario:`); mientras restaura, `vuelo` es `nil`.
+  - Motivo del cierre (campo del estado o mensaje de reintento): **campo `motivo_cierre` en el mapa del vuelo** (viaja en la lápida).
+  - Copia que recibe la versión que ya tiene (cuenta o no como voto): **cuenta como guardado**.
+  - Timeout del sincronizador para leer las copias (5 s o 1 s): **5 s**.
+  - Detener las copias después de la lápida, aunque cada copia termina sola al recibir el estado cerrado (sacarlo o mantenerlo): **mantenerlo**, como un intento más.
+  - Campo de los avisos por `cast` pendientes del `Usuario`: **`avisos_por_guardar`** (lista).
+- **Motivo:** pendiente.
+
+## 2026-11-22 — Se mantiene Gossip y el cluster corre en Docker (completa "libcluster Gossip con la configuración por defecto")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** al levantar `nodo1..3` en la misma PC con Windows, Gossip falla con `{:error, :eaddrinuse}`: todos los nodos abren el mismo puerto UDP (45892) y en Windows `reuseaddr` no alcanza para compartirlo. Como `Cluster.Supervisor` es el primer hijo de la raíz, se cae la aplicación de esos nodos.
+- **Opciones consideradas:** `Cluster.Strategy.Epmd` con la lista fija de miembros; `Cluster.Strategy.LocalEpmd`; mantener Gossip y correr cada nodo en un contenedor.
+- **Elegida:** mantener Gossip y correr el cluster en Docker (un contenedor por nodo), que ya estaba previsto como opcional.
+- **Motivo:** "igual íbamos a usar docker, así que armame directamente el docker para correrlo de ahí y nos ahorramos estos problemas de ejecución local".
+
+## 2026-11-22 — Cómo corre la app en Docker
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** armar la imagen y la configuración para correr `nodo1..3` en contenedores.
+- **Opciones consideradas:** `mix phx.server` en `dev` o `mix release` en `prod`; código copiado en la imagen o montado como volumen; cambiar la lista de miembros de `dev.exs` o un entorno `docker` nuevo; escuchar HTTP en `0.0.0.0` siempre o solo en Docker.
+- **Elegida:** `mix phx.server` en `dev` (igual que local); código copiado en la imagen (cada cambio requiere `docker compose build`); la lista de `config/dev.exs` pasa a `nodo1@nodo1`, `nodo2@nodo2`, `nodo3@nodo3` (correr local fuera de Docker deja de formar cluster); el Endpoint escucha siempre en `0.0.0.0` en dev.
+- **Motivo:** pendiente.
+- **Agregado el mismo día:** cookie de Erlang fija en `docker-compose.yml` (`always_thursday_cookie`); puertos `4001`→`nodo1`, `4002`→`nodo2`, `4003`→`nodo3`; imagen base exacta `elixir:1.20.4-otp-29` (la misma versión que local).

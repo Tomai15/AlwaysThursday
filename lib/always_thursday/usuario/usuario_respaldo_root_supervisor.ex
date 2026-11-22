@@ -1,7 +1,7 @@
 defmodule AlwaysThursday.Usuario.UsuarioRespaldoRootSupervisor do
   @moduledoc """
-  Agrupa el Registry de los respaldos de usuarios con su supervisor, en `:rest_for_one`, por el
-  mismo motivo que `AlwaysThursday.VueloRespaldoRootSupervisor`.
+  Agrupa el supervisor de las copias de usuarios de este nodo con su sincronizador, en
+  `:rest_for_one`, por el mismo motivo que `AlwaysThursday.VueloRespaldoRootSupervisor`.
   """
   use Supervisor
 
@@ -11,8 +11,8 @@ defmodule AlwaysThursday.Usuario.UsuarioRespaldoRootSupervisor do
 
   def init(_args) do
     children = [
-      {Registry, keys: :unique, name: AlwaysThursday.UsuarioRespaldoRegistry},
-      {AlwaysThursday.Usuario.UsuarioRespaldoSupervisor, []}
+      {AlwaysThursday.Usuario.UsuarioRespaldoSupervisor, []},
+      {AlwaysThursday.Usuario.UsuarioSincronizador, []}
     ]
 
     Supervisor.init(children, strategy: :rest_for_one)

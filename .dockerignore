@@ -1,0 +1,9 @@
+# Lo que no entra en la imagen: se compila adentro, o no hace falta para correr un nodo.
+_build
+deps
+frontend
+docs
+test
+.git
+.env
+erl_crash.dump
