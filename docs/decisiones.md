@@ -1142,3 +1142,93 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Opciones consideradas:** let it crash; saltear los vuelos que contestan error; reintentar cada 1 s solo esos vuelos.
 - **Elegida:** se filtran los vuelos que contestan error antes de `procesar`. Si `Vuelo.obtener_datos` **sale** (`noproc`, timeout), let it crash: el `InteresVuelo` se reinicia y vuelve a escanear. Contra asumido: ese interés no se entera de un vuelo salteado salvo que vuelva a escanear por otro reinicio.
 - **Motivo:** "para qué quiero informar un vuelo que de todas maneras no está respondiendo. Si tiene algún problema me lo salteo y lo pierdo. No pasa nada."
+
+## 2026-11-22 — Presupuesto de reinicios de `HordeVueloSupervisor` y `HordeUsuarioSupervisor`: sin límite (completa "Presupuesto de reinicios más alto")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** faltaba el valor concreto de `max_restarts`/`max_seconds`. En Horde 0.10.0, si se agota el presupuesto se cae todo el Horde de esa entidad en el nodo (el `ProcessesSupervisor` está envuelto en un `:one_for_all` con `max_restarts: 0`), con todos sus vuelos/usuarios y su CRDT. Solo consumen presupuesto los crashes de procesos ya corriendo (no los relanzamientos por caída de nodo o `:active`, ni la restauración o escritura sin mayoría).
+- **Opciones consideradas:** moderado (~100 en 10 s, como `EnvioMailSupervisor`); proporcional a los procesos por nodo; prácticamente sin límite.
+- **Elegida:** prácticamente sin límite, en los dos supervisores. Como `max_restarts` no acepta `:infinity`, se implementa con un número muy alto (valor exacto a confirmar al implementar). Contra asumido: un bucle de crashes no tiene freno; consume CPU y llena el log hasta que alguien lo note.
+- **Motivo:** "preferimos dejar que empiece a consumir cpu y darnos cuenta de eso a matar vuelos sanos."
+
+## 2026-11-22 — Escritura rechazada que resucita: se acepta y se documenta
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** una escritura que no junta mayoría se le contesta como error al cliente, pero puede haber quedado guardada en alguna copia (la local, o una lenta que guardó después del timeout). Si el `Vuelo`/`Usuario` muere antes de su próxima escritura, la restauración toma esa versión (la más alta) y el cambio rechazado aparece. No hay sobreventa (el cambio se validó contra los asientos) y la próxima escritura exitosa la pisa (el contador sube aunque se rechace), así que solo pasa si el proceso muere en ese intervalo.
+- **Opciones consideradas:** (A) aceptarlo y documentarlo; (B) contestar un error distinto de "resultado incierto"; (C) compensar con otra ronda que escribe el estado sin el cambio; (D) escritura en dos fases (preparar/confirmar).
+- **Elegida:** (A). El error por falta de mayoría significa "puede o no haberse aplicado". Contra asumido: el cliente puede recibir un error falso; si reintenta, recibe `:reserva_existente` o `:compra_existente`.
+- **Motivo:** "no es tan catastrófico siempre y cuando Juan intente comprar de nuevo y le dé error que ya compró."
+
+## 2026-11-22 — Horde de intereses dentro de `InteresVueloRootSupervisor` y con `process_redistribution: :passive` (reabre "Rebalanceo `:active` en los tres supervisores Horde")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** faltaba ubicar `HordeInteresVueloRegistry`/`HordeInteresVueloSupervisor`. Se verificó con 3 nodos reales (ver "Hallazgos 2026-11-22" en `distribucion-en-curso.md`): si se cae el PubSub de un nodo mueren todos sus suscriptores (están linkeados al registry del PubSub); reiniciar el Horde local no es un reinicio local sino el camino de apagado de Horde, y con `:active` a veces pierde procesos para siempre; con `:passive` se mudaron a los otros nodos sin perder ninguno; con el Horde en la raíz los intereses entran en bucle de reinicios mientras el PubSub no volvió y el Horde del nodo cae igual.
+- **Opciones consideradas:** (A) dentro de `InteresVueloRootSupervisor` con `:active`; (B) dentro, con `:passive` solo para intereses; (C) en la raíz; (D) guardar la definición del interés en el estado replicado del `Usuario` y reconciliar los procesos; (E) `trap_exit` en `InteresVuelo` para sobrevivir a la caída del PubSub.
+- **Elegida:** (B). `InteresVueloRootSupervisor` (`:rest_for_one`) queda [`AlwaysThursday.PubSub` → `HordeInteresVueloRegistry` → `HordeInteresVueloSupervisor`], reemplazando al `Registry` y al `DynamicSupervisor` locales. `HordeInteresVueloSupervisor` usa `process_redistribution: :passive`; vuelos y usuarios siguen con `:active`. Contra asumido: después de una caída del PubSub el nodo queda sin intereses (no se rebalancean) y la carga queda despareja hasta que se creen nuevos.
+- **Motivo:** "con passive no se pierde ninguno"; "asumimos que se va a desbalancear un poco la carga pero no es tan jodido".
+
+## 2026-11-22 — Orden de la raíz: libcluster primero y `MonitorDeCarga` después
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** con la distribución se suman a la raíz `Cluster.Supervisor` (libcluster), `CopiasRootSupervisor`, los Horde de vuelos y usuarios y `MonitorDeCarga`. Restricciones que ya salían de lo decidido: cada `Horde...Registry` antes de su `Horde...Supervisor`; `CopiasRootSupervisor` antes de `HordeVueloSupervisor`/`HordeUsuarioSupervisor` (el `init` del `Vuelo` necesita el scope `:pg`, y al apagar los `Vuelo` terminan antes que sus copias); `MonitorDeCarga` antes del `Endpoint`; `Endpoint` último.
+- **Opciones consideradas:** libcluster primero o después de copias y Horde; monitor al principio o justo antes del `Endpoint`.
+- **Elegida:** `Cluster.Supervisor` primero (le da más chances al sincronizador de ver los grupos `:pg`, sin garantizarlo: ver el punto del sincronizador), `MonitorDeCarga` inmediatamente después (mide también la carga del arranque).
+- **Motivo:** pendiente.
+
+## 2026-11-22 — Presupuesto de `InteresVueloRootSupervisor`: el default
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** en el experimento del 2026-11-22, con el default (3 en 5 s), una caída del PubSub terminó tirando abajo el supervisor que contenía al PubSub y al Horde de intereses (Horde crashea durante su apagado y suma reinicios). En la app real eso escala a la raíz, que lo vuelve a levantar.
+- **Opciones consideradas:** dejar el default; subirlo (por ejemplo 100 en 10 s).
+- **Elegida:** el default. Contra asumido: una caída del PubSub probablemente gasta uno de los reinicios de la raíz.
+- **Motivo:** "no es tan probable que pase este caso."
+
+## 2026-11-22 — El sincronizador corre al arrancar y en cada `:nodeup` (reabre "Nodo nuevo: sincronizador solo al arrancar")
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** con el sincronizador "solo al arrancar" quedaban dos agujeros: un nodo nuevo cuyo sincronizador corre antes de que Gossip lo conecte no ve grupos `:pg` y queda sin copias; y un nodo que estuvo aislado no recibe nunca las copias de los vuelos/usuarios creados durante la partición (una copia menos para su quórum).
+- **Opciones consideradas:** (A) al arrancar y en cada `:nodeup`; (B) periódico cada N segundos; (C) al arrancar, esperando la conexión; (D) A + B.
+- **Elegida:** (A). `VueloSincronizador` y `UsuarioSincronizador` quedan vivos, se suscriben con `:net_kernel.monitor_nodes(true)` y vuelven a recorrer los grupos en cada `{:nodeup, nodo}`. Contra asumido: cada conexión de un nodo dispara un recorrido de todos los grupos en todos los nodos. Pendiente: cómo se resuelve que `:pg` sincroniza sus grupos de forma asíncrona después del `:nodeup`.
+- **Motivo:** pendiente.
+
+## 2026-11-22 — Carrera entre `:nodeup` y `:pg`: el sincronizador recorre enseguida y otra vez un rato después
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el sincronizador recorre los grupos en cada `:nodeup`, pero `:pg` sincroniza la vista de grupos con el nodo recién conectado de forma asíncrona: si recorre demasiado pronto puede no ver los grupos y el nodo queda sin copias.
+- **Opciones consideradas:** (A) esperar un tiempo fijo y recorrer; (B) recorrer enseguida y otra vez un rato después; (C) pedirle la lista de grupos al nodo que se conectó con `:erpc`; (D) no hacer nada.
+- **Elegida:** (B). Segundo pase con `Process.send_after` (valor a confirmar). Contra asumido: sigue siendo una apuesta al tiempo y hace el doble de trabajo en cada conexión.
+- **Motivo:** "para ir seguros, total esto va a correr con todos los nodos en la misma pc, dudo que tarde mucho."
+
+## 2026-11-22 — Ronda de escritura a las copias con `Task.Supervisor.async_stream_nolink`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** en cada escritura el `Vuelo`/`Usuario` manda el estado completo a todas sus copias en paralelo, espera hasta 1 s y cuenta las que lo guardaron. Un `call` a una copia muerta o lenta lanza un `exit` en quien llama; si ese `exit` llega al `Vuelo`, se muere en medio de la escritura.
+- **Opciones consideradas:** (A) `Task.async_stream` con `try`/`catch :exit` en cada tarea; (B) `Task.Supervisor.async_stream_nolink`; (C) `:erpc.multicall` por nodo; (D) `:gen_server.send_request`/`receive_response`.
+- **Elegida:** (B). Las tareas no están linkeadas al `Vuelo`: una copia que falla o no contesta a tiempo vuelve como `{:exit, motivo}` y cuenta como "no guardó". Requiere un `Task.Supervisor` por nodo (nombre, ubicación y cantidad a definir). `VueloRespaldo.guardar_estado` deja de ser un `cast`.
+- **Motivo:** pendiente.
+
+## 2026-11-22 — `Task.Supervisor` de la ronda: uno por entidad, antes de cada Horde; segundo pase del sincronizador a los 5 s
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** la ronda con `Task.Supervisor.async_stream_nolink` necesita un `Task.Supervisor` en cada nodo; y faltaba el valor del segundo pase del sincronizador después de un `:nodeup`.
+- **Opciones consideradas:** uno compartido o uno por entidad; posición justo antes de cada Horde o junto a `CopiasRootSupervisor`; segundo pase a N segundos.
+- **Elegida:** uno por entidad, cada uno en la raíz justo antes de su Horde (`HordeVueloSupervisor` / `HordeUsuarioSupervisor`). Nombres siguiendo la nomenclatura del proyecto (a confirmar). El sincronizador hace el segundo pase **5 s** después del `:nodeup`.
+- **Motivo:** pendiente.
+
+## 2026-11-22 — Restauración y sincronizador también leen las copias con `async_stream_nolink`; los `Task.Supervisor` van antes de `CopiasRootSupervisor`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** además de la escritura, la restauración del `Vuelo`/`Usuario` y el sincronizador leen las copias de otros nodos. Con un `call` común, una copia lenta o muerta lanza un `exit`: la restauración entraría en bucle de crashes (en vez de quedar "restaurando" y reintentar cada 1 s) y el sincronizador se reiniciaría en bucle.
+- **Opciones consideradas:** mismo mecanismo en escritura, restauración y sincronizador; solo escritura y restauración; solo escritura.
+- **Elegida:** el mismo mecanismo en los tres lugares. Como el sincronizador vive en `CopiasRootSupervisor`, los dos `Task.Supervisor` (`AlwaysThursday.VueloTareasSupervisor`, `AlwaysThursday.Usuario.UsuarioTareasSupervisor`) pasan a ir en la raíz **antes de `CopiasRootSupervisor`** (reemplaza "antes de cada Horde"). Restauración: espera hasta 5 s; escritura: hasta 1 s.
+- **Motivo:** pendiente.
