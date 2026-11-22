@@ -1338,3 +1338,12 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Elegida:** `mix phx.server` en `dev` (igual que local); código copiado en la imagen (cada cambio requiere `docker compose build`); la lista de `config/dev.exs` pasa a `nodo1@nodo1`, `nodo2@nodo2`, `nodo3@nodo3` (correr local fuera de Docker deja de formar cluster); el Endpoint escucha siempre en `0.0.0.0` en dev.
 - **Motivo:** pendiente.
 - **Agregado el mismo día:** cookie de Erlang fija en `docker-compose.yml` (`always_thursday_cookie`); puertos `4001`→`nodo1`, `4002`→`nodo2`, `4003`→`nodo3`; imagen base exacta `elixir:1.20.4-otp-29` (la misma versión que local).
+
+## 2026-11-22 — La fachada reintenta la búsqueda en el registry hasta 500 ms antes de decir "no existe"
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** `Horde.Registry` es eventualmente consistente: cada nodo sincroniza su copia con los demás cada 300 ms (`sync_interval` por defecto). Un vuelo recién creado en otro nodo todavía no aparece en el registry local: `POST /api/vuelos` respondía 500 (`CaseClauseError` con `{:error, :vuelo_inexistente}`) y una reserva inmediata desde otro nodo podía dar un 404 falso.
+- **Opciones consideradas:** (A) la creación devuelve el pid y se consulta por pid; (B) el controlador arma la respuesta con los datos validados; (C) la fachada reintenta la búsqueda un rato antes de responder "no existe"; (D) bajar el `sync_interval` de los registries.
+- **Elegida:** (C), con un máximo de **500 ms**, en `vuelo_existe?` y `usuario_existe?`. Contra asumido: un vuelo o usuario que de verdad no existe tarda ~500 ms en devolver 404.
+- **Motivo:** "arregla todo con un solo cambio".

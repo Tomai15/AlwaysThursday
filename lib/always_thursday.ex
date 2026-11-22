@@ -3,7 +3,8 @@ defmodule AlwaysThursday do
   Fachada del sistema: es lo único que llama la capa web.
 
   Antes de hablarle a un vuelo, verifica en el `HordeVueloRegistry` que exista y, si no, devuelve
-  `{:error, :vuelo_inexistente}` (la API responde 404). Lo mismo con el usuario al reservar.
+  `{:error, :vuelo_inexistente}` (la API responde 404). Como ese registry es eventualmente
+  consistente entre nodos, reintenta la búsqueda hasta 500 ms antes de decir que no existe. Lo mismo con el usuario al reservar.
   Si el proceso termina justo entre esa verificación y el `GenServer.call`, el call hace un exit
   `{:noproc, _}` que mata al proceso del request y el cliente recibe un 500.
 
@@ -16,6 +17,11 @@ defmodule AlwaysThursday do
   alias AlwaysThursday.HordeUsuarioSupervisor
   alias AlwaysThursday.HordeVueloSupervisor
   alias AlwaysThursday.Usuario.Usuario
+
+  # Cuánto se reintenta la búsqueda en el registry antes de responder "no existe" (ver
+  # esta_registrado?/3).
+  @espera_maxima_registry_ms 500
+  @espera_entre_busquedas_ms 50
 
   # Los seis módulos Horde: todos tienen su propia lista de miembros.
   @modulos_horde [
@@ -103,10 +109,27 @@ defmodule AlwaysThursday do
   end
 
   defp vuelo_existe?(vuelo_id) do
-    Horde.Registry.lookup(AlwaysThursday.HordeVueloRegistry, vuelo_id) != []
+    esta_registrado?(AlwaysThursday.HordeVueloRegistry, vuelo_id, @espera_maxima_registry_ms)
   end
 
   defp usuario_existe?(usuario_id) do
-    Horde.Registry.lookup(AlwaysThursday.HordeUsuarioRegistry, usuario_id) != []
+    esta_registrado?(AlwaysThursday.HordeUsuarioRegistry, usuario_id, @espera_maxima_registry_ms)
+  end
+
+  # El registry de Horde es eventualmente consistente: un proceso recién creado en otro nodo puede
+  # tardar un ciclo de sincronización (300 ms) en aparecer acá. Antes de responder "no existe" se
+  # vuelve a buscar cada 50 ms, hasta 500 ms en total. Corre en el proceso del request.
+  defp esta_registrado?(registry, clave, tiempo_restante_ms) do
+    cond do
+      Horde.Registry.lookup(registry, clave) != [] ->
+        true
+
+      tiempo_restante_ms <= 0 ->
+        false
+
+      true ->
+        Process.sleep(@espera_entre_busquedas_ms)
+        esta_registrado?(registry, clave, tiempo_restante_ms - @espera_entre_busquedas_ms)
+    end
   end
 end
