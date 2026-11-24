@@ -53,7 +53,7 @@ vuelo), rechazo con 503 sin mayoría y `GET /api/monitoreo` (conteos, pico y nod
 ## Cómo correrlo y verificarlo
 
 ```sh
-docker compose up -d --build   # nodo1..3 (localhost:4001, 4002, 4003) + balanceador (localhost:4000)
+docker compose up -d --build   # nodo1..3 (localhost:4001, 4002, 4003) + balanceador (localhost:4000) + front (localhost:5173)
 docker compose kill nodo3      # simula la caída de un nodo
 docker compose start nodo3     # lo vuelve a levantar
 docker compose down
@@ -209,6 +209,30 @@ PubSub de `c` (código temporal, ya borrado):
 - Copia en todos los nodos con `call` a todas: cada nodo agregado encarece cada escritura.
 - El vuelo más demandado es un único proceso: escalar en nodos no lo acelera.
 - ¿Es aceptable que sacar nodos requiera un paso manual (función de baja) o un reinicio escalonado?
+- **`InteresVuelo` sin copias.**
+
+  *Qué es:* cuando un usuario dice "avisame si aparece un vuelo de EZE a COR en diciembre", se crea un
+  proceso `InteresVuelo` (un `GenServer`), uno solo en todo el cluster, ubicado por Horde.
+
+  *Qué guarda:* sus datos de arranque (id del interés, `usuario_id`, origen, destino, fecha y/o mes),
+  que Horde replica en todos los nodos como parte de la definición del proceso; y en memoria,
+  `vuelos_notificados` (vuelos de los que ya avisó) y `avisos_pendientes` (avisos que el `Usuario`
+  todavía no aceptó).
+
+  *Qué hace:* al arrancar se suscribe al tópico `ORIGEN:DESTINO:AAAA-MM` del PubSub distribuido y
+  recorre los vuelos ya existentes de su ruta. Cada vuelo que coincide (nuevo o existente) se lo avisa
+  al `Usuario`, que lo guarda con quórum en sus `vuelos_coincidentes` y manda el mail. Si el `Usuario`
+  no está disponible, reintenta cada 1 s. Los intereses de un usuario se listan consultando el registry
+  de Horde: el `Usuario` no tiene su propia lista.
+
+  *Qué pasa si se cae su nodo:* Horde lo relanza en otro nodo con los mismos datos de arranque, pero con
+  `vuelos_notificados` vacío. Vuelve a recorrer los vuelos de su ruta y avisa de nuevo: el usuario recibe
+  el mail repetido y el vuelo aparece dos veces en sus vuelos coincidentes. Además, como el interés solo
+  existe en Horde, si Horde perdiera el proceso (por ejemplo, si falla su `init` al relanzarlo) el interés
+  desaparecería.
+
+  *Pregunta:* ¿es aceptable este nivel de garantía para los intereses, o se espera la misma tolerancia a
+  fallos que para vuelos y usuarios (copias con quórum)?
 
 ## Otros pendientes del TP (fuera de la distribución)
 

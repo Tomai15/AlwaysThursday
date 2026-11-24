@@ -27,7 +27,7 @@ El sistema corre como un cluster de tres nodos, uno por contenedor. Hace falta D
 con las variables del mail (ver `.env.example`).
 
 ```sh
-docker compose up --build    # levanta nodo1, nodo2, nodo3 y el balanceador
+docker compose up --build    # levanta nodo1, nodo2, nodo3, el balanceador y el front
 docker compose stop nodo2    # apaga un nodo (tolerancia a fallos)
 docker compose start nodo2   # lo vuelve a levantar
 docker compose down          # apaga todo
@@ -37,3 +37,8 @@ La API se usa a través del **balanceador** (nginx, round-robin) en `localhost:4
 apunta el front: si un nodo se cae, reparte entre los que quedan. Para pegarle a un nodo puntual, cada
 uno expone la API en su puerto: `localhost:4001` (nodo1), `4002` (nodo2) y `4003` (nodo3).
 Después de cambiar el código hay que reconstruir la imagen (`docker compose build`).
+
+El front (servicio `front`) queda en `localhost:5173`. Usa el servidor de desarrollo de Vite con
+`frontend/` montado: los cambios en el front se ven sin reconstruir nada. Su proxy manda `/api` al
+balanceador (`URL_BALANCEADOR`). También se puede seguir corriendo fuera de Docker con `npm run dev`
+en `frontend/` (va a `localhost:4000`).

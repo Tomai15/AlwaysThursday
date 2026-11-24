@@ -8,7 +8,7 @@ Diagramas del sistema tal como está implementado (2026-11-23). El detalle de ca
 
 ```mermaid
 flowchart TB
-    CLIENTE(["Navegador<br>front React · Vite :5173<br>proxy /api → :4000"])
+    CLIENTE(["Navegador<br>front React · Vite :5173 (contenedor front)<br>proxy /api → balanceador:4000"])
     NGINX["nginx · balanceador :4000<br>round-robin · resolución dinámica<br>saltea nodos caídos"]
     SMTP["servidor SMTP"]
 

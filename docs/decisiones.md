@@ -1431,3 +1431,13 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Elegida:** servicio `balanceador` (`nginx:1.31.10-alpine`) en `docker-compose.yml`, puerto **4000** (el front no cambia), configuración en `nginx/nginx.conf`; los puertos 4001..4003 siguen abiertos. **Round-robin** (default). `proxy_connect_timeout` **10 s**; `max_fails`/`fail_timeout` por defecto (1 fallo → 10 s afuera). Resolución **dinámica** de `nodo1..3` (`resolve` + DNS de Docker `127.0.0.11`): nginx arranca aunque falte un nodo y reincorpora a un nodo que vuelve sin reiniciarse. Contra asumido: un `POST` que ya llegó a un nodo que se cuelga no se reenvía. El manejo del 503 en el front queda como estaba.
 - **Motivo:** pendiente.
 - **Detalle de implementación (Claude):** los nombres se vuelven a resolver cada **5 s** (`resolver ... valid=5s`); sin ese valor nginx usaría el TTL del DNS de Docker y tardaría mucho más en ver un nodo que vuelve.
+
+## 2026-11-24 — El front se levanta dentro de `docker-compose.yml`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** para probar el sistema había que correr `docker compose up` y además `npm run dev` en `frontend/` por separado.
+- **Opciones consideradas:** (A) dejarlo fuera de Docker; (B) contenedor con el servidor de desarrollo de Vite; (C) build estático servido por el mismo nginx del balanceador; (D) build estático en un nginx propio para el front. Para B: destino del proxy fijo, por variable obligatoria o por variable con valor por defecto; código copiado en la imagen o montado; con o sin polling (siempre, solo en Docker o atado a la misma variable); imagen `node:24.7.0-alpine` o `node:24.7.0`; con o sin `depends_on`.
+- **Elegida:** **B.** Servicio `front` con `node:24.7.0-alpine`, puerto **5173**, `depends_on: balanceador`. El proxy de `/api` lee **`URL_BALANCEADOR`** (en el compose, `http://balanceador:4000`; sin la variable, `http://localhost:4000`, así `npm run dev` fuera de Docker sigue igual). Código **montado** (`./frontend:/app`) con `node_modules` en un volumen propio del contenedor. **Polling** de Vite solo en Docker, con `VITE_POLLING=true`.
+- **Motivo:** pendiente (el humano no lo dio).
+- **Detalle de implementación (Claude):** el contenedor corre `npm install` al arrancar (completa el `node_modules` del volumen; si ya está, termina rápido) y `npm run dev -- --host 0.0.0.0` para escuchar fuera del contenedor. El nombre `VITE_POLLING` salió del ejemplo propuesto al consultar.
