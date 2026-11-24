@@ -43,6 +43,11 @@ defmodule AlwaysThursday.Vuelo do
   @tiempo_maximo_cliente_ms 6_000
   @espera_entre_reintentos_ms 1_000
 
+  # Antes de decidir que es nuevo, se vuelve a mirar :pg cada 50 ms hasta 300 ms (ver
+  # tiene_copias_esperando?/2).
+  @espera_maxima_copias_ms 300
+  @espera_entre_busquedas_copias_ms 50
+
   # El valor {origen, destino} en el registry permite que un interés encuentre los vuelos de su
   # ruta sin consultar a cada proceso.
   def start_link(
@@ -97,10 +102,10 @@ defmodule AlwaysThursday.Vuelo do
 
   # Si el vuelo ya tiene copias, Horde lo está relanzando: arranca "restaurando" y restaura en
   # handle_continue (el init no puede fallar, porque Horde no reintenta un init que falla).
-  # Si no tiene copias, es nuevo: crea una copia en cada nodo conectado y esa es su primera
-  # escritura con quórum. Sin mayoría, no se crea.
+  # Si no ve copias (después de esperar hasta 300 ms a que :pg se ponga al día), es nuevo: crea una
+  # copia en cada nodo conectado y esa es su primera escritura con quórum. Sin mayoría, no se crea.
   def init(%{vuelo_id: vuelo_id} = args) do
-    if VueloRespaldo.tiene_copias?(vuelo_id) do
+    if tiene_copias_esperando?(vuelo_id, @espera_maxima_copias_ms) do
       estado_proceso = %{restaurando: true, vuelo_id: vuelo_id, vuelo: nil}
       {:ok, estado_proceso, {:continue, :restaurar}}
     else
@@ -216,6 +221,25 @@ defmodule AlwaysThursday.Vuelo do
   # ---------------------------------------------------------------------------------------------
   # Creación
   # ---------------------------------------------------------------------------------------------
+
+  # La vista local de :pg puede estar atrasada (por ejemplo, si Horde relanza el vuelo en un nodo
+  # recién conectado): si no ve copias, vuelve a mirar cada 50 ms hasta 300 ms antes de concluir que
+  # no hay. Si sigue sin verlas, el vuelo se trata como nuevo (la ventana se achica, no desaparece).
+  # Corre en el init, o sea dentro del supervisor de Horde del nodo: mientras espera, ese
+  # supervisor no atiende a nadie más. Un vuelo realmente nuevo siempre espera los 300 ms.
+  defp tiene_copias_esperando?(vuelo_id, tiempo_restante_ms) do
+    cond do
+      VueloRespaldo.tiene_copias?(vuelo_id) ->
+        true
+
+      tiempo_restante_ms <= 0 ->
+        false
+
+      true ->
+        Process.sleep(@espera_entre_busquedas_copias_ms)
+        tiene_copias_esperando?(vuelo_id, tiempo_restante_ms - @espera_entre_busquedas_copias_ms)
+    end
+  end
 
   defp crear_vuelo_nuevo(%{
          vuelo_id: vuelo_id,

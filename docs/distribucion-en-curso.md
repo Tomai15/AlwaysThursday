@@ -89,11 +89,11 @@ Todo se consulta al humano con el formato de `AGENTS.md`, sin recomendar.
 
 1. **Monitoreo: implementado el 2026-11-23** (`MonitorDeCarga`, `GET /api/monitoreo`). Queda solo
    completar los motivos de sus decisiones (entradas del 2026-11-23 en `decisiones.md`).
-2. **Riesgo "grupo vacío = nuevo" (sin consultar).** El `init` del `Vuelo`/`Usuario` decide "nuevo" si
-   no ve copias en `:pg`. Si Horde lo relanza en un nodo cuya vista de `:pg` todavía no tiene el grupo
-   (por ejemplo, recién conectado y con `:active` moviéndole procesos), se crearía como **vuelo nuevo con
-   los asientos iniciales** (posible sobreventa). Las copias viejas ignoran sus escrituras hasta que su
-   contador supere la versión, pero el proceso atendería con el estado inicial. No se vio en las pruebas.
+2. **Riesgo "grupo vacío = nuevo": mitigado el 2026-11-23 (opción D).** Antes de decidir "nuevo", el
+   `init` de `Vuelo`/`Usuario` vuelve a mirar `:pg` cada 50 ms hasta 300 ms. La ventana se achica pero no
+   desaparece; consecuencias si igual pasa (sobreventa, vuelo trabado en 503 o perdido) y alternativas
+   descartadas en `decisiones.md`. Cada creación tarda ~300 ms más y cada nodo crea como máximo ~3 vuelos/s y ~3 usuarios/s (`mix test` pasó
+   de 0,2 s a ~10 s); reconfirmado sabiendo ese costo.
 3. **Motivos pendientes** (hay que defenderlos en la entrega, sobre todo los de CAP). Buscar
    `Motivo:** pendiente` en `decisiones.md`. Incluye casi todas las del 2026-11-10 y 2026-11-15, las del
    2026-11-19 (`init` "restaurando", reintento cada 1 s, mismo error, reintento del aviso del

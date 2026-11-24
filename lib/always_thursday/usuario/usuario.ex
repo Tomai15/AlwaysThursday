@@ -35,6 +35,11 @@ defmodule AlwaysThursday.Usuario.Usuario do
   @tiempo_maximo_cliente_ms 6_000
   @espera_entre_reintentos_ms 1_000
 
+  # Antes de decidir que es nuevo, se vuelve a mirar :pg cada 50 ms hasta 300 ms (ver
+  # tiene_copias_esperando?/2).
+  @espera_maxima_copias_ms 300
+  @espera_entre_busquedas_copias_ms 50
+
   def start_link({usuario_id, mail_usuario}) do
     GenServer.start_link(__MODULE__, {usuario_id, mail_usuario},
       name: nombre_del_proceso(usuario_id)
@@ -138,9 +143,10 @@ defmodule AlwaysThursday.Usuario.Usuario do
   # Callbacks: creación y restauración
   # ---------------------------------------------------------------------------------------------
 
-  # Igual que en Vuelo: con copias, Horde lo está relanzando y restaura; sin copias, es nuevo.
+  # Igual que en Vuelo: con copias, Horde lo está relanzando y restaura; sin copias (después de
+  # esperar hasta 300 ms a que :pg se ponga al día), es nuevo.
   def init({usuario_id, mail_usuario}) do
-    if UsuarioRespaldo.tiene_copias?(usuario_id) do
+    if tiene_copias_esperando?(usuario_id, @espera_maxima_copias_ms) do
       estado_proceso = %{
         restaurando: true,
         usuario_id: usuario_id,
@@ -340,6 +346,29 @@ defmodule AlwaysThursday.Usuario.Usuario do
   # ---------------------------------------------------------------------------------------------
   # Creación y restauración
   # ---------------------------------------------------------------------------------------------
+
+  # La vista local de :pg puede estar atrasada (por ejemplo, si Horde relanza el usuario en un nodo
+  # recién conectado): si no ve copias, vuelve a mirar cada 50 ms hasta 300 ms antes de concluir que
+  # no hay. Si sigue sin verlas, el usuario se trata como nuevo (la ventana se achica, no desaparece).
+  # Corre en el init, o sea dentro del supervisor de Horde del nodo: mientras espera, ese
+  # supervisor no atiende a nadie más. Un usuario realmente nuevo siempre espera los 300 ms.
+  defp tiene_copias_esperando?(usuario_id, tiempo_restante_ms) do
+    cond do
+      UsuarioRespaldo.tiene_copias?(usuario_id) ->
+        true
+
+      tiempo_restante_ms <= 0 ->
+        false
+
+      true ->
+        Process.sleep(@espera_entre_busquedas_copias_ms)
+
+        tiene_copias_esperando?(
+          usuario_id,
+          tiempo_restante_ms - @espera_entre_busquedas_copias_ms
+        )
+    end
+  end
 
   defp crear_usuario_nuevo(usuario_id, mail_usuario) do
     usuario_inicial = %{
