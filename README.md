@@ -26,11 +26,13 @@ El sistema corre como un cluster de tres nodos, uno por contenedor. Hace falta D
 con las variables del mail (ver `.env.example`).
 
 ```sh
-docker compose up --build    # levanta nodo1, nodo2 y nodo3
+docker compose up --build    # levanta nodo1, nodo2, nodo3 y el balanceador
 docker compose stop nodo2    # apaga un nodo (tolerancia a fallos)
 docker compose start nodo2   # lo vuelve a levantar
 docker compose down          # apaga todo
 ```
 
-Cada nodo expone la API en su puerto: `localhost:4001` (nodo1), `4002` (nodo2) y `4003` (nodo3).
+La API se usa a través del **balanceador** (nginx, round-robin) en `localhost:4000`, que es a donde
+apunta el front: si un nodo se cae, reparte entre los que quedan. Para pegarle a un nodo puntual, cada
+uno expone la API en su puerto: `localhost:4001` (nodo1), `4002` (nodo2) y `4003` (nodo3).
 Después de cambiar el código hay que reconstruir la imagen (`docker compose build`).

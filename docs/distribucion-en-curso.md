@@ -6,7 +6,7 @@ implementado, cómo correrlo y **lo que falta** (sección "Cómo seguir"). Las r
 **cada punto abierto se consulta al humano, sin recomendar.**
 
 **Estado al 2026-11-23:** **distribución y monitoreo implementados.** El cluster corre en Docker
-(`docker compose up --build`, nodos `nodo1..3`, API en `localhost:4001..4003`) porque Gossip no funciona
+(`docker compose up --build`, nodos `nodo1..3` en `localhost:4001..4003` y un balanceador nginx en `localhost:4000`) porque Gossip no funciona
 con varios nodos en una misma PC con Windows. `mix test`: 16 de 16. Verificado con los 3 contenedores:
 formación del cluster por Gossip, copias en los 3 nodos, caída del nodo del vuelo (Horde lo relanza y se
 restaura con la reserva), vuelta del nodo (el sincronizador recrea las copias y `:active` le devuelve el
@@ -53,7 +53,7 @@ vuelo), rechazo con 503 sin mayoría y `GET /api/monitoreo` (conteos, pico y nod
 ## Cómo correrlo y verificarlo
 
 ```sh
-docker compose up -d --build   # nodo1..3; API en localhost:4001, 4002, 4003
+docker compose up -d --build   # nodo1..3 (localhost:4001, 4002, 4003) + balanceador (localhost:4000)
 docker compose kill nodo3      # simula la caída de un nodo
 docker compose start nodo3     # lo vuelve a levantar
 docker compose down
@@ -94,7 +94,7 @@ Todo se consulta al humano con el formato de `AGENTS.md`, sin recomendar.
    desaparece; consecuencias si igual pasa (sobreventa, vuelo trabado en 503 o perdido) y alternativas
    descartadas en `decisiones.md`. Cada creación tarda ~300 ms más y cada nodo crea como máximo ~3 vuelos/s y ~3 usuarios/s (`mix test` pasó
    de 0,2 s a ~10 s); reconfirmado sabiendo ese costo.
-3. **Motivos pendientes** (hay que defenderlos en la entrega, sobre todo los de CAP). Buscar
+3. **Motivos pendientes — se dejan para el final del TP (2026-11-23).** (Hay que defenderlos en la entrega, sobre todo los de CAP). Buscar
    `Motivo:** pendiente` en `decisiones.md`. Incluye casi todas las del 2026-11-10 y 2026-11-15, las del
    2026-11-19 (`init` "restaurando", reintento cada 1 s, mismo error, reintento del aviso del
    `InteresVuelo`) y varias del 2026-11-22 (orden de la raíz, sincronizador en `:nodeup`, ronda con
@@ -102,16 +102,13 @@ Todo se consulta al humano con el formato de `AGENTS.md`, sin recomendar.
    `:pg`, error único, fase del vuelo, avisos del `Usuario`, detalles de implementación, Docker). Del
    2026-11-14: preguntar si para el quórum propio vale la frase "prefiero perder disponibilidad y
    mantener lo más posible la consistencia".
-4. **Vulnerabilidades conocidas** que reporta `mix deps.get` en dependencias que ya estaban (no las
-   trajeron `horde` ni `libcluster`): `idna` (CVE-2026-117678, media), `phoenix` (CVE-2026-128361 y
-   CVE-2026-129344, altas: Presence y serializer V1 de sockets, que este proyecto no usa) y `plug`
-   (CVE-2026-120287, media: límite de multipart). Decidir si se actualizan.
+4. **Vulnerabilidades conocidas: decidido no actualizar (2026-11-23).** Dos aplican (`plug` multipart,
+   `idna` en el dominio del mail) y dos no (`phoenix` Presence/sockets); detalle en `decisiones.md`.
 5. **Dudas para los profes** (sección de abajo) y **otros pendientes del TP** (documentación de
    arquitectura con diagrama, clientes de prueba).
-6. **Front (`frontend/`): hoy no se conecta al cluster.** El proxy de Vite (`frontend/vite.config.js`)
-   manda `/api` a `http://localhost:4000`, y en Docker los nodos escuchan en `4001..4003`. Hay que
-   decidir a qué nodo (o nodos) apunta. Muestra cualquier status tal cual llega (`frontend/src/api.js`),
-   así que el 503 nuevo se vería como texto del backend; revisar si alcanza.
+6. **Front: resuelto el 2026-11-23** con un balanceador nginx (`balanceador` en `docker-compose.yml`,
+   `nginx/nginx.conf`) en el puerto 4000, round-robin y resolución dinámica de los nodos; el front no
+   cambió. El 503 se sigue mostrando como cualquier otro error (decidido dejarlo así).
 
 ### Detalles de la implementación que conviene saber
 

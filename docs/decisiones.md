@@ -1412,3 +1412,22 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Elegida:** (D) en `Vuelo` y `Usuario`: si no ve copias, vuelve a mirar `:pg` **cada 50 ms hasta 300 ms**; si sigue sin verlas, se trata como nuevo (como antes). Contras asumidos: la ventana se achica pero no desaparece; cada creación espera los 300 ms enteros, y durante esa espera el supervisor Horde del nodo no crea ni relanza otros procesos.
 - **Motivo:** "es un caso súper específico y poco probable".
 - **Reconfirmada el mismo día** al ver el costo: como un proceso nuevo nunca tiene copias, **toda** creación espera los 300 ms; y como el `init` corre dentro del supervisor Horde del nodo (que atiende de a uno), cada nodo crea como máximo ~3 vuelos/s (y ~3 usuarios/s), con los relanzamientos haciendo fila detrás (`mix test` pasó de 0,2 s a ~10 s). Se consideró bajar el máximo, volver a A o pasar a B/C. Se mantiene. Motivo: "por consistencia".
+
+## 2026-11-23 — No se actualizan las dependencias con vulnerabilidades conocidas
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** `mix deps.get` reporta CVE-2026-120287 en `plug` 1.20.3 (aplica: el Endpoint acepta multipart), CVE-2026-117678 en `idna` 7.1.0 (aplica: Swoosh codifica con `idna` el dominio del mail del usuario) y CVE-2026-128361/129344 en `phoenix` 1.8.16 (no aplican: Presence y sockets no se usan). Se arreglan con `plug` 1.20.4, `phoenix` 1.8.17 y `swoosh` 1.30.0 + `idna` 8.0.0.
+- **Opciones consideradas:** actualizar todo; solo los parches (`plug`, `phoenix`); solo las que aplican (`plug`, `swoosh`/`idna`); no actualizar nada.
+- **Elegida:** no actualizar nada.
+- **Motivo:** "en ningún momento nos van a medir vulnerabilidades".
+
+## 2026-11-23 — El front llega al cluster a través de un balanceador nginx
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el proxy de Vite manda `/api` a `localhost:4000`, pero en Docker los nodos escuchan en `4001..4003`; en la demo de caída de un nodo, el front tiene que seguir llegando a un nodo vivo.
+- **Opciones consideradas:** un nodo fijo; nodo configurable por variable de entorno; selector de nodo en la UI; balanceador nginx en Docker delante de los tres nodos.
+- **Elegida:** servicio `balanceador` (`nginx:1.31.10-alpine`) en `docker-compose.yml`, puerto **4000** (el front no cambia), configuración en `nginx/nginx.conf`; los puertos 4001..4003 siguen abiertos. **Round-robin** (default). `proxy_connect_timeout` **10 s**; `max_fails`/`fail_timeout` por defecto (1 fallo → 10 s afuera). Resolución **dinámica** de `nodo1..3` (`resolve` + DNS de Docker `127.0.0.11`): nginx arranca aunque falte un nodo y reincorpora a un nodo que vuelve sin reiniciarse. Contra asumido: un `POST` que ya llegó a un nodo que se cuelga no se reenvía. El manejo del 503 en el front queda como estaba.
+- **Motivo:** pendiente.
+- **Detalle de implementación (Claude):** los nombres se vuelven a resolver cada **5 s** (`resolver ... valid=5s`); sin ese valor nginx usaría el TTL del DNS de Docker y tardaría mucho más en ver un nodo que vuelve.

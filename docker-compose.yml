@@ -6,6 +6,8 @@
 #   docker compose start nodo2       lo vuelve a levantar
 #
 # Cada nodo expone su API en su puerto: localhost:4001 -> nodo1, 4002 -> nodo2, 4003 -> nodo3.
+# Delante de los tres está el balanceador (nginx, round-robin) en localhost:4000: es al que apunta
+# el front. Si un nodo se cae, el balanceador manda los pedidos a los otros.
 # Las variables del mail (SMTP_*) salen del .env.
 
 services:
@@ -41,3 +43,10 @@ services:
     env_file: .env
     ports:
       - "4003:4003"
+
+  balanceador:
+    image: nginx:1.31.10-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "4000:4000"
