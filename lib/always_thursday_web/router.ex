@@ -23,5 +23,7 @@ defmodule AlwaysThursdayWeb.Router do
 
     post "/vuelos/:vuelo_id/reservas", ReservaController, :reservar
     post "/vuelos/:vuelo_id/reservas/:usuario_id/compra", ReservaController, :comprar
+
+    get "/monitoreo", MonitoreoController, :obtener
   end
 end

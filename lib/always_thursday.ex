@@ -94,6 +94,18 @@ defmodule AlwaysThursday do
     end
   end
 
+  # Le pide el resumen de carga al MonitorDeCarga de cada nodo de la lista fija de miembros, de a
+  # uno (cada uno espera hasta 5 s). Devuelve una lista con un {nodo, resultado} por miembro, donde
+  # resultado es {:ok, resumen} o {:error, :no_disponible} si ese nodo no contestó.
+  def obtener_monitoreo do
+    nodos_miembros = Application.fetch_env!(:always_thursday, :miembros_cluster)
+
+    Enum.map(nodos_miembros, fn nodo ->
+      resultado = AlwaysThursday.Monitoreo.MonitorDeCarga.obtener_resumen(nodo)
+      {nodo, resultado}
+    end)
+  end
+
   # Saca un nodo de la lista de miembros de los seis módulos Horde. Alcanza con llamarla en un
   # solo nodo: el cambio se propaga a los demás por el CRDT de Horde. Desde ahí, ese nodo deja de
   # contar para la mayoría. Devuelve :ok.

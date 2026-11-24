@@ -287,6 +287,8 @@ condicion.()     # ejecuta la función guardada en `condicion`
 - `Enum.each(lista_o_mapa, fn x -> ... end)`: hace algo con cada elemento y no arma nada nuevo
   (devuelve `:ok`). Con un mapa, cada elemento es un par `{clave, valor}`.
 - `length(lista)`: cantidad de elementos.
+- `Enum.count(lista, fn x -> ... end)`: cuántos elementos dan `true`. En `MonitorDeCarga` cuenta los
+  pids que corren en este nodo: `Enum.count(pids, fn pid -> node(pid) == node() end)`.
 
 ### Variables de entorno: `System.get_env/1`, `System.put_env/1` y `Dotenvy.source!/1`
 `System.get_env("NOMBRE")` devuelve el valor de esa variable de entorno, o `nil` si no está.
@@ -460,8 +462,9 @@ end
 ```
 
 ### `try … rescue` y `try … catch :exit`
-> Ya no se usa en el código: los `exit` de las copias se aíslan con `Task.Supervisor.async_stream_nolink`
-> (ver más abajo). Queda como referencia de la versión de un solo nodo.
+> Las copias ya no lo usan (sus `exit` se aíslan con `Task.Supervisor.async_stream_nolink`, ver más
+> abajo). Hoy aparece en `MonitorDeCarga.obtener_resumen/1`: si el monitor de otro nodo no contesta,
+> el `call` hace un exit y se lo convierte en `{:error, :no_disponible}`.
 
 Casi siempre dejamos que el proceso crashee, pero cuando hay que esperar en vez de caerse se atrapa
 el error. `rescue` atrapa excepciones lanzadas con `raise` (como el `ArgumentError` de
@@ -584,6 +587,41 @@ Por eso la versión `{época, nodo, contador}` se compara directamente con `>`:
 `~r/(\d+)$/` es una expresión regular (acá: "dígitos al final"). `Regex.run(regex, texto)` devuelve
 `[coincidencia_completa, grupo1, ...]` o `nil`. Lo usa `config/runtime.exs` para sacar el número del
 nombre del nodo y calcular el puerto.
+
+### Logs: `require Logger`, `Logger.info` y `Logger.warning`
+`Logger` es el módulo de logs de Elixir. Sus funciones son **macros**, por eso hay que poner
+`require Logger` al principio del módulo antes de usarlas. El nivel (`info`, `warning`, `error`) indica
+la importancia de la línea. Lo usa `MonitorDeCarga` cada 5 s:
+
+```elixir
+Logger.warning("Pico de carga en #{node()}: #{texto_resumen}")
+```
+
+### Eventos de `:telemetry`: `:telemetry.attach/4`, `:telemetry.detach/1` y `Function.capture/3`
+`:telemetry` es una librería de Erlang para avisar "pasó tal cosa" (un **evento**, una lista de
+átomos como `[:phoenix, :endpoint, :stop]`) a quien se haya anotado. `:telemetry.attach(id, evento,
+funcion, configuracion)` anota una función (**handler**) que se llama en cada evento, **en el proceso
+que emite el evento** (acá, el proceso del request). Si el handler falla, `:telemetry` lo desengancha
+y no lo vuelve a llamar. `:telemetry.detach(id)` lo saca a mano.
+
+`Function.capture(Modulo, :funcion, aridad)` devuelve una referencia a una función pública de un
+módulo, para pasarla como valor (lo mismo que `&Modulo.funcion/aridad`, sin usar `&`):
+
+```elixir
+funcion_handler = Function.capture(__MODULE__, :manejar_fin_de_request, 4)
+:ok = :telemetry.attach(@id_handler_telemetry, @evento_fin_de_request, funcion_handler, nil)
+```
+
+### Medir tiempo y la VM: `System.monotonic_time/1`, `System.convert_time_unit/3`, `:erlang.system_info/1`, `:erlang.statistics/1`
+- `System.monotonic_time(:millisecond)`: un reloj que **nunca va para atrás** (no le afectan los
+  cambios de hora). Su valor solo sirve para restar dos mediciones y obtener un intervalo.
+- `System.convert_time_unit(valor, :native, :microsecond)`: pasa un tiempo de la unidad interna de la
+  VM (`:native`, la que usa `:telemetry` para la duración) a microsegundos.
+- `:erlang.system_info(:process_count)`: cuántos procesos hay vivos en el nodo.
+- `:erlang.statistics(:run_queue)`: cuántos procesos están listos para correr esperando un
+  scheduler. Si crece y se mantiene alto, la VM no da abasto.
+- `Float.round(numero, 2)`: redondea a 2 decimales. `/` siempre devuelve un float (`3 / 2` es `1.5`).
+- `Atom.to_string(:nodo1@nodo1)`: `"nodo1@nodo1"` (lo usa `MonitoreoController` para el JSON).
 
 ---
 

@@ -33,7 +33,9 @@ defmodule AlwaysThursday.MixProject do
       {:dotenvy, "~> 1.2"},
       # Versiones exactas: horde 0.10.0 es la que se verificó con nodos reales (ver docs/decisiones.md).
       {:horde, "0.10.0"},
-      {:libcluster, "3.4.1"}
+      {:libcluster, "3.4.1"},
+      # La usa directo MonitorDeCarga (handler del evento de fin de request).
+      {:telemetry, "~> 1.0"}
       # {:dep_from_hexpm, "~> 0.3.0"},
       # {:dep_from_git, git: "https://github.com/elixir-lang/my_dep.git", tag: "0.1.0"}
     ]

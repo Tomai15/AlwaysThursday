@@ -1347,3 +1347,58 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Opciones consideradas:** (A) la creación devuelve el pid y se consulta por pid; (B) el controlador arma la respuesta con los datos validados; (C) la fachada reintenta la búsqueda un rato antes de responder "no existe"; (D) bajar el `sync_interval` de los registries.
 - **Elegida:** (C), con un máximo de **500 ms**, en `vuelo_existe?` y `usuario_existe?`. Contra asumido: un vuelo o usuario que de verdad no existe tarda ~500 ms en devolver 404.
 - **Motivo:** "arregla todo con un solo cambio".
+
+## 2026-11-23 — Monitoreo: el `MonitorDeCarga` se entera de cada request con un handler de `:telemetry`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** implementar el `MonitorDeCarga` decidido el 2026-11-15; necesita saber cuándo termina cada request y cuánto tardó.
+- **Opciones consideradas:** handler de `:telemetry` sobre `[:phoenix, :endpoint, :stop]` (lo emite `Plug.Telemetry`, que ya estaba en el Endpoint); plug propio en el Endpoint. Para `:telemetry`: agregarla explícita en `mix.exs` o dejarla transitiva.
+- **Elegida:** handler de `:telemetry`, con `{:telemetry, "~> 1.0"}` explícita en `mix.exs`.
+- **Motivo:** pendiente.
+
+## 2026-11-23 — Monitoreo: el handler avisa con `call` (5 s, let it crash) y el monitor lo engancha en su `init`
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el handler corre en el proceso del request y tiene que pasarle el dato al monitor. Si el handler falla, `:telemetry` lo desengancha para siempre.
+- **Opciones consideradas:** `cast`, `call` o contadores compartidos (`:counters`/ETS). Ante un `call` que falla: let it crash (se desengancha el handler) o capturar el exit en la API. Timeout: default (5 s) o corto. Quién engancha el handler: el `init` del monitor (desenganchando antes) o `Application.start`.
+- **Elegida:** `call` por la API (`MonitorDeCarga.registrar_request/1`) con el timeout default de 5 s; let it crash; el `init` del monitor desengancha y vuelve a enganchar el handler. Contras asumidos: cada request espera al monitor antes de responder; si el `call` vence con el monitor vivo, el handler queda desenganchado hasta que el monitor se reinicie.
+- **Motivo:** pendiente.
+
+## 2026-11-23 — Monitoreo: métricas acumuladas desde que arrancó el monitor
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** definir la ventana de requests/s y de duración promedio, que son la base del pico (más de 50 requests/s).
+- **Opciones consideradas:** últimos 5 s; acumulado desde el arranque; ventana deslizante.
+- **Elegida:** acumulado desde el arranque. Contra asumido (visto en Docker el 2026-11-23): un pico corto casi no mueve el promedio, y una vez que el promedio supera el umbral el nodo sigue marcado en pico aunque la carga ya haya bajado, hasta que el promedio cae.
+- **Motivo:** pendiente.
+
+## 2026-11-23 — Monitoreo: vuelos y usuarios del nodo con `Horde.Registry.select` local
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** contar los vuelos y usuarios que corren en el nodo.
+- **Opciones consideradas:** `Horde.Registry.select` filtrando por `node(pid) == node()` (lectura local); `Horde.DynamicSupervisor.which_children` (consulta a todo el cluster).
+- **Elegida:** `Horde.Registry.select` sobre `HordeVueloRegistry` y `HordeUsuarioRegistry`. Contra asumido: el número puede estar un poco atrasado justo después de un relanzamiento.
+- **Motivo:** pendiente.
+
+## 2026-11-23 — Monitoreo: `Logger.info` cada 5 s y `Logger.warning` en el pico
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** qué hace el monitor con el resumen cada 5 s.
+- **Opciones consideradas:** `Logger.info` siempre y `Logger.warning` en el pico; solo `warning` en el pico; además un historial de los últimos N resúmenes.
+- **Elegida:** `Logger.info` con el resumen cada 5 s, o `Logger.warning` en su lugar si es pico. Sin historial.
+- **Motivo:** pendiente.
+
+## 2026-11-23 — Monitoreo: `GET /api/monitoreo` pregunta nodo por nodo a la lista fija de miembros
+
+- **Decidido por:** tomas
+- **Herramienta IA:** Claude
+- **Contexto:** el request llega a un nodo, que tiene que juntar el resumen del `MonitorDeCarga` de cada nodo.
+- **Opciones consideradas:** función de API llamada nodo por nodo; en paralelo con `Task.Supervisor.async_stream_nolink`; `:erpc.multicall`. Nodos: conectados o lista fija. Nodo que no contesta: marcado, omitido o 503 para todo. Dónde se captura el error: en la API del monitor o en la fachada. Requests a `/monitoreo`: cuentan o se excluyen. Ruta: `/api/monitoreo` o `/monitoreo`. Formato: solo nodos o nodos + totales.
+- **Elegida:** `MonitorDeCarga.obtener_resumen(nodo)` (devuelve `{:ok, resumen}` o `{:error, :no_disponible}`, con el `try … catch :exit` dentro de la API), llamada de a un nodo por `AlwaysThursday.obtener_monitoreo/0` sobre `:miembros_cluster`, timeout default de 5 s por nodo. Un nodo que no contesta aparece como `{"nodo": ..., "estado": "no_disponible"}` y la respuesta es 200. Los requests a `/monitoreo` cuentan como cualquier otro. Ruta `GET /api/monitoreo`, `AlwaysThursdayWeb.MonitoreoController` con `:obtener`. JSON: `{"nodos": [...]}`, sin totales.
+- **Motivo:** pendiente.
+- **Detalle de implementación (Claude):** `obtener_resumen` calcula el resumen en el momento de la consulta (mismo cálculo que el reporte cada 5 s), no devuelve el último reporte.

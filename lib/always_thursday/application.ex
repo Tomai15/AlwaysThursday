@@ -22,6 +22,9 @@ defmodule AlwaysThursday.Application do
       # Primero libcluster, para que el nodo empiece a buscar a los demás cuanto antes (le da más
       # chances al sincronizador de ver los grupos :pg de los otros nodos).
       {Cluster.Supervisor, [topologias_cluster, [name: AlwaysThursday.ClusterSupervisor]]},
+      # Inmediatamente después, para medir también la carga del arranque. Engancha su handler de
+      # :telemetry en el init (ver MonitorDeCarga).
+      {AlwaysThursday.Monitoreo.MonitorDeCarga, []},
       # Las tareas de lectura y escritura de copias: las usan el sincronizador (dentro de las
       # copias) y los Vuelo/Usuario, así que van antes que los dos.
       {Task.Supervisor, name: AlwaysThursday.VueloTareasSupervisor},

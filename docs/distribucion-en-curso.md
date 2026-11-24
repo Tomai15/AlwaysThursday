@@ -1,16 +1,16 @@
 # Distribución: estado y traspaso
 
 Documento de traspaso para retomar el trabajo, con cualquier persona o IA. Las decisiones están en
-[`decisiones.md`](decisiones.md) (entradas del 2026-11-10 al 2026-11-22); acá está el resumen de lo
+[`decisiones.md`](decisiones.md) (entradas del 2026-11-10 al 2026-11-23); acá está el resumen de lo
 implementado, cómo correrlo y **lo que falta** (sección "Cómo seguir"). Las reglas de trabajo con IA siguen siendo las de [`AGENTS.md`](../AGENTS.md):
 **cada punto abierto se consulta al humano, sin recomendar.**
 
-**Estado al 2026-11-22:** **distribución implementada** (sin `MonitorDeCarga` ni `GET /monitoreo`, que
-faltan consultar). El cluster corre en Docker (`docker compose up --build`, nodos `nodo1..3`, API en
-`localhost:4001..4003`) porque Gossip no funciona con varios nodos en una misma PC con Windows.
-`mix test`: 16 de 16. Verificado con los 3 contenedores: formación del cluster por Gossip, copias en
-los 3 nodos, caída del nodo del vuelo (Horde lo relanza y se restaura con la reserva), vuelta del nodo
-(el sincronizador recrea las copias y `:active` le devuelve el vuelo) y rechazo con 503 sin mayoría.
+**Estado al 2026-11-23:** **distribución y monitoreo implementados.** El cluster corre en Docker
+(`docker compose up --build`, nodos `nodo1..3`, API en `localhost:4001..4003`) porque Gossip no funciona
+con varios nodos en una misma PC con Windows. `mix test`: 16 de 16. Verificado con los 3 contenedores:
+formación del cluster por Gossip, copias en los 3 nodos, caída del nodo del vuelo (Horde lo relanza y se
+restaura con la reserva), vuelta del nodo (el sincronizador recrea las copias y `:active` le devuelve el
+vuelo), rechazo con 503 sin mayoría y `GET /api/monitoreo` (conteos, pico y nodo caído marcado).
 
 ## Requisitos que guían el diseño
 
@@ -41,7 +41,7 @@ los 3 nodos, caída del nodo del vuelo (Horde lo relanza y se restaura con la re
 | Horde | Uno por entidad, prefijo `Horde`: `HordeVueloRegistry`, `HordeVueloSupervisor`, `HordeUsuarioRegistry`, `HordeUsuarioSupervisor`, `HordeInteresVueloRegistry`, `HordeInteresVueloSupervisor`. `process_redistribution: :active` en vuelos y usuarios, **`:passive` en intereses** (2026-11-22). Presupuesto de reinicios de vuelos y usuarios **prácticamente sin límite** (número muy alto; no se cae el Horde del nodo por un vuelo roto). |
 | Cierre del vuelo | **Lápida**: escribe con quórum el estado marcado como cerrado, después detiene las copias. Sin mayoría: queda "cerrando", rechaza pedidos y reintenta **cada 1 s**. Copias, sincronizador y restauración ignoran/terminan ante un estado cerrado. |
 | Baja de nodos | `AlwaysThursday.dar_de_baja_nodo(nodo)` en la fachada: `Horde.Cluster.set_members` sin el nodo en los seis módulos Horde. |
-| Monitoreo | `AlwaysThursday.Monitoreo.MonitorDeCarga`, uno por nodo: requests/s, duración promedio, vuelos y usuarios del nodo, procesos y run queue; reporta cada **5 s**; pico = más de **50 requests/s**; `GET /monitoreo` junta los resúmenes de todo el cluster. |
+| Monitoreo | `AlwaysThursday.Monitoreo.MonitorDeCarga`, uno por nodo: requests/s, duración promedio, vuelos y usuarios del nodo, procesos y run queue; reporta cada **5 s**; pico = más de **50 requests/s**; `GET /api/monitoreo` junta los resúmenes de la lista fija de miembros, nodo por nodo (2026-11-23: handler de `:telemetry` con `call`, métricas acumuladas desde el arranque, ver `decisiones.md`). |
 | Restauración | Un `Vuelo` relanzado por Horde pide el estado a **todos** los miembros del grupo y toma la versión más alta. Grupo vacío = nuevo. Tienen que contestar copias de **más de la mitad** de los miembros (quórums que se intersecan). Si no se junta: el `init` **no falla**, el proceso queda "restaurando" (restaura en `handle_continue`), reintenta **cada 1 s** y contesta a todo el mismo error que una escritura sin mayoría. |
 | Aviso de interés a un `Usuario` no disponible | Si el `Usuario` contesta error, el `InteresVuelo` reintenta **cada 1 s** hasta que lo acepte; recién ahí marca el vuelo como notificado. Si el `call` sale (timeout, `noproc`): let it crash, y el escaneo al reiniciar reenvía el aviso. En el escaneo se saltean los vuelos que contestan error. |
 | Nodo nuevo | Un **sincronizador** por nodo, **al arrancar y en cada `:nodeup`** (2026-11-22), recorre `:pg.which_groups` y crea los Agents faltantes copiando la versión más alta. El `Vuelo` no participa. |
@@ -87,21 +87,8 @@ desde otro nodo, todas 201.
 
 Todo se consulta al humano con el formato de `AGENTS.md`, sin recomendar.
 
-1. **Monitoreo (sin implementar).** Lo decidido (2026-11-15, ver tabla): `AlwaysThursday.Monitoreo.MonitorDeCarga`,
-   un `GenServer` por nodo, en la raíz **justo después de `Cluster.Supervisor`** (2026-11-22); métricas
-   requests/s, duración promedio, vuelos y usuarios del nodo, procesos y run queue; reporta cada 5 s;
-   pico = más de 50 requests/s; `GET /monitoreo` junta los resúmenes de todo el cluster. **Falta
-   consultar antes de escribirlo:**
-   - Cómo se cuentan los requests: un handler de `:telemetry` sobre el evento `[:phoenix, :endpoint, :stop]`
-     (ya lo emite `Plug.Telemetry` en el Endpoint) o un plug propio. Si se usa `:telemetry` directo,
-     si se agrega como dependencia explícita (hoy viene por Phoenix).
-   - Ventana del cálculo de requests/s y de la duración promedio (los últimos 5 s, acumulado, ...).
-   - Cómo cuenta los vuelos/usuarios del nodo (hijos locales del supervisor Horde, o `Horde.Registry.select`
-     filtrando por `node(pid)`).
-   - Qué hace al reportar y al detectar un pico (`Logger.info`/`Logger.warning`, otra cosa).
-   - Cómo junta el cluster `GET /monitoreo` (`:erpc.multicall`, `GenServer.call` a `{MonitorDeCarga, nodo}`),
-     qué devuelve si un nodo no contesta, formato del JSON y si los requests a `/monitoreo` cuentan.
-   - Dónde va la ruta y el controlador (por ejemplo `MonitoreoController`).
+1. **Monitoreo: implementado el 2026-11-23** (`MonitorDeCarga`, `GET /api/monitoreo`). Queda solo
+   completar los motivos de sus decisiones (entradas del 2026-11-23 en `decisiones.md`).
 2. **Riesgo "grupo vacío = nuevo" (sin consultar).** El `init` del `Vuelo`/`Usuario` decide "nuevo" si
    no ve copias en `:pg`. Si Horde lo relanza en un nodo cuya vista de `:pg` todavía no tiene el grupo
    (por ejemplo, recién conectado y con `:active` moviéndole procesos), se crearía como **vuelo nuevo con
@@ -119,7 +106,7 @@ Todo se consulta al humano con el formato de `AGENTS.md`, sin recomendar.
    trajeron `horde` ni `libcluster`): `idna` (CVE-2026-117678, media), `phoenix` (CVE-2026-128361 y
    CVE-2026-129344, altas: Presence y serializer V1 de sockets, que este proyecto no usa) y `plug`
    (CVE-2026-120287, media: límite de multipart). Decidir si se actualizan.
-5. **Dudas para los profes** (sección de abajo) y **otros pendientes del TP** (monitoreo, documentación de
+5. **Dudas para los profes** (sección de abajo) y **otros pendientes del TP** (documentación de
    arquitectura con diagrama, clientes de prueba).
 6. **Front (`frontend/`): hoy no se conecta al cluster.** El proxy de Vite (`frontend/vite.config.js`)
    manda `/api` a `http://localhost:4000`, y en Docker los nodos escuchan en `4001..4003`. Hay que
@@ -228,5 +215,5 @@ PubSub de `c` (código temporal, ya borrado):
 
 ## Otros pendientes del TP (fuera de la distribución)
 
-Monitoreo de picos, documentación de arquitectura con diagrama, clientes de prueba, Docker (opcional).
+Documentación de arquitectura con diagrama y clientes de prueba (monitoreo y Docker ya están hechos).
 Los tests automáticos no entran en el TP: no agregar nuevos, solo adaptar los existentes.
