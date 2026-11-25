@@ -494,6 +494,18 @@ eso en la config se escribe `:nodo1@nodo1` (o `:"nodo1@PC-masterRaceV2"` si tien
 nodos_conectados = [node() | Node.list()]
 ```
 
+### Mirar el cluster desde afuera: `Node.connect/1`, `Node.list(:hidden)` y `:rpc.call/4`
+Lo usa el comando de inspección del `README.md`, que corre en un nodo **oculto** (`--hidden`): se
+conecta a los nodos sin sumarse a la malla, así no lo cuenta libcluster ni Horde. `Node.connect(nodo)`
+abre la conexión; desde un nodo oculto, los nodos conectados aparecen en `Node.list(:hidden)` (no en
+`Node.list()`). `:rpc.call(nodo, Modulo, :funcion, [argumentos])` ejecuta la función **en ese nodo**
+y devuelve el resultado.
+
+```elixir
+Node.connect(:nodo1@nodo1)
+copias_locales = :rpc.call(:nodo1@nodo1, :pg, :get_local_members, [AlwaysThursday.GruposDeCopias, {:vuelo, vuelo_id}])
+```
+
 ### Llamar a un proceso con nombre en otro nodo: `{nombre, nodo}`
 Un proceso registrado con un nombre local se puede llamar desde otro nodo con la tupla
 `{nombre, nodo}`. Así el `Vuelo` crea copias en cada nodo:

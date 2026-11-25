@@ -87,6 +87,10 @@ desde otro nodo, todas 201.
 
 Todo se consulta al humano con el formato de `AGENTS.md`, sin recomendar.
 
+0. **NUEVO (2026-11-24), sin consultar: los vuelos que pasaron por una partición se pierden en la
+   caída siguiente.** Ver "Hallazgos de las pruebas en Docker (2026-11-24)". Rompe "si se cae un nodo
+   se restaura sin perder reservas". Falta investigar la causa y decidir qué hacer.
+
 1. **Monitoreo: implementado el 2026-11-23** (`MonitorDeCarga`, `GET /api/monitoreo`). Queda solo
    completar los motivos de sus decisiones (entradas del 2026-11-23 en `decisiones.md`).
 2. **Riesgo "grupo vacío = nuevo": mitigado el 2026-11-23 (opción D).** Antes de decidir "nuevo", el
@@ -203,6 +207,42 @@ PubSub de `c` (código temporal, ya borrado):
   iniciales. No se vio en las pruebas. **Sin consultar.**
 - **Gossip no funciona con varios nodos en una misma PC con Windows** (`:eaddrinuse` en el puerto UDP
   45892): se resolvió corriendo los nodos en Docker.
+
+## Hallazgos de las pruebas en Docker (2026-11-24)
+
+Se corrieron todas las pruebas de la sección "Pruebas de distribución" del `README.md`, incluida por
+primera vez una **partición de red** (`docker network disconnect` de nodo1). Lo nuevo:
+
+- **Vuelos que pasaron por una partición se pierden en la caída siguiente (grave, sin consultar).**
+  Secuencia: vuelos `v1` y `v2` corriendo en nodo1 → se aísla nodo1 → la mayoría los relanza y
+  restaura bien → se cura la partición (queda un solo proceso por vuelo, en nodo1, con el estado de la
+  mayoría) → nodo1 se vuelve a caer (otra partición o `docker compose kill nodo1`) → `v1` y `v2` dan
+  **404** en la mayoría y siguen en 404 después de que nodo1 vuelve. Las copias con las reservas
+  siguen en nodo2 y nodo3, pero ningún proceso las usa.
+  - Con la inspección: antes del `kill` los tres nodos veían 2 hijos en `HordeVueloSupervisor`;
+    después del `kill`, nodo2 y nodo3 tienen **0 hijos** (nada que relanzar) y `HordeVueloRegistry`
+    sigue apuntando a los pids muertos de nodo1. Durante la segunda partición se vio además que el CRDT
+    del supervisor divergía: nodo1 creía tener 2 hijos y nodo2/nodo3, 0.
+  - Control: un vuelo creado **después** de la partición, en nodo1, con `kill nodo1` se relanzó al
+    instante. El usuario creado después de la partición también se relanzó en la segunda partición.
+  - Causa **no confirmada**. Hipótesis: al curar, Horde resuelve el conflicto entre el proceso viejo de
+    la minoría (que no apaga, por el bug de `UniformQuorumDistribution`) y el relanzado por la mayoría,
+    y el que sobrevive queda registrado en el registry pero mal (o sin dueño) en el CRDT del supervisor;
+    en la caída siguiente nadie lo relanza, o el relanzamiento choca con el nombre que sigue en el
+    registry y el `start_child` falla (y Horde no reintenta, ver hallazgo del 2026-11-15).
+- **Detección de la partición: ~65 s.** Es el `net_ticktime` de Erlang (60 s por defecto). Mientras
+  tanto, los pedidos a procesos del nodo aislado quedan colgados hasta su timeout. Con `kill` la
+  detección es inmediata (el socket se cierra).
+- **La minoría rechaza escrituras enseguida** (503 en ~1 s), antes y después de detectar la partición.
+- **Las lecturas no piden quórum.** Con un solo nodo vivo (o en la minoría), `GET /api/vuelos/:id` da
+  200 con el estado que tenga ese proceso, que puede estar viejo.
+- **Primer pedido después de un `kill`: 10 s y 502 de nginx.** Probablemente nginx todavía tenía la
+  IP del contenedor muerto (re-resuelve cada 5 s), esperó el `proxy_connect_timeout` (10 s) y devolvió
+  502 (no verificado); el pedido siguiente ya fue a un nodo vivo.
+- **Interés relanzado: aviso repetido confirmado.** Al matar el nodo del `InteresVuelo`, el vuelo
+  apareció dos veces en `vuelos_coincidentes` (lo que dice la duda para los profes). Durante la
+  partición el interés se reinició varias veces seguidas (`noproc` al leer un vuelo que todavía no se
+  había relanzado) hasta que el vuelo volvió: es el let it crash decidido.
 
 ## Dudas para consultar con los profes
 
