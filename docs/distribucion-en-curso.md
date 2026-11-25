@@ -87,9 +87,10 @@ desde otro nodo, todas 201.
 
 Todo se consulta al humano con el formato de `AGENTS.md`, sin recomendar.
 
-0. **NUEVO (2026-11-24), sin consultar: los vuelos que pasaron por una partición se pierden en la
-   caída siguiente.** Ver "Hallazgos de las pruebas en Docker (2026-11-24)". Rompe "si se cae un nodo
-   se restaura sin perder reservas". Falta investigar la causa y decidir qué hacer.
+0. **Procesos que pasaron por una partición se pierden en la caída siguiente: causa investigada y
+   aceptada como limitación conocida (2026-11-24).** Ver "Hallazgos de las pruebas en Docker
+   (2026-11-24)" y la entrada del mismo día en `decisiones.md`. Queda para la entrega: explicarlo en la
+   justificación de CAP.
 
 1. **Monitoreo: implementado el 2026-11-23** (`MonitorDeCarga`, `GET /api/monitoreo`). Queda solo
    completar los motivos de sus decisiones (entradas del 2026-11-23 en `decisiones.md`).
@@ -225,11 +226,30 @@ primera vez una **partición de red** (`docker network disconnect` de nodo1). Lo
     del supervisor divergía: nodo1 creía tener 2 hijos y nodo2/nodo3, 0.
   - Control: un vuelo creado **después** de la partición, en nodo1, con `kill nodo1` se relanzó al
     instante. El usuario creado después de la partición también se relanzó en la segunda partición.
-  - Causa **no confirmada**. Hipótesis: al curar, Horde resuelve el conflicto entre el proceso viejo de
-    la minoría (que no apaga, por el bug de `UniformQuorumDistribution`) y el relanzado por la mayoría,
-    y el que sobrevive queda registrado en el registry pero mal (o sin dueño) en el CRDT del supervisor;
-    en la caída siguiente nadie lo relanza, o el relanzamiento choca con el nombre que sigue en el
-    registry y el `start_child` falla (y Horde no reintenta, ver hallazgo del 2026-11-15).
+  - **Causa (investigada el 2026-11-24 con fotos del CRDT del supervisor, del `ProcessesSupervisor` de
+    cada nodo y del registry, y leyendo el código de Horde 0.10.0):**
+    1. **La minoría relanza procesos por una carrera.** Al aislarse, nodo1 detectó la caída de nodo2
+       1 ms antes que la de nodo3; en ese instante vio 2 de 3 vivos, `UniformQuorumDistribution` le dio
+       quórum y relanzó en nodo1 los vuelos de nodo2 (el quórum se evalúa caída por caída). Además, por el
+       bug conocido, nodo1 no apaga los suyos, y la mayoría los relanza: hay duplicados en los dos lados.
+       Nuestro quórum propio impide que los de la minoría escriban.
+    2. **Al curar**, el CRDT del supervisor se fusiona (cada lado borra la entrada del original del
+       otro) y el `Horde.Registry` mata a uno de cada par con `Process.exit(pid, {:name_conflict, …})`.
+    3. **El perdedor queda huérfano.** Como sale con error (`Vuelo` es `:transient`, `Usuario`
+       `:permanent`), el `ProcessesSupervisor` local lo reinicia con su id viejo, que ya no está en el
+       CRDT: `set_child_pid` (`dynamic_supervisor_impl.ex:254`) no lo encuentra y no hace nada. El
+       proceso atiende (se restaura bien desde las copias) pero el supervisor distribuido no lo conoce.
+    4. **Entrada sin dueño colgada.** El traspaso de `:active` deja la entrada nueva "sin dueño"; nodo1
+       la recibe cuando todavía no tiene quórum y Horde no la vuelve a evaluar (`update_process`,
+       `dynamic_supervisor_impl.ex:487`: las entradas sin dueño solo se miran al llegar).
+    5. **En la caída siguiente** del nodo del huérfano, Horde solo relanza lo que su CRDT dice que era
+       de ese nodo: el vuelo da 404 para siempre (predicho y verificado). Las copias con los datos
+       siguen en los otros nodos.
+  - Pasa solo con **partición + curación + caída posterior** del nodo del huérfano; con `kill` solo no
+    hay duplicados y el relanzamiento funciona. Afecta a los procesos del nodo aislado y a los que la
+    minoría relanzó por la carrera. Por el código debería pasarles igual a usuarios e intereses (no
+    verificado). No se reprodujo con un proyecto mínimo sin nuestro código. Reportes parecidos en Horde:
+    issues #186 y #188 de `elixir-horde/horde`.
 - **Detección de la partición: ~65 s.** Es el `net_ticktime` de Erlang (60 s por defecto). Mientras
   tanto, los pedidos a procesos del nodo aislado quedan colgados hasta su timeout. Con `kill` la
   detección es inmediata (el socket se cierra).

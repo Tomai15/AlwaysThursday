@@ -238,5 +238,9 @@ con `kill nodo1`, se relanzó al instante).
 Lo que se vio con la inspección: el supervisor de Horde de la mayoría se queda con **0 hijos** de
 vuelo (no tiene nada que relanzar) y el `HordeVueloRegistry` sigue apuntando a los pids muertos de
 nodo1. Para reproducirlo: prueba 7 completa (aislar y curar) y después `docker compose kill nodo1`.
-Está anotado en [`docs/distribucion-en-curso.md`](docs/distribucion-en-curso.md); la causa no está
-confirmada y falta decidir qué hacer.
+Causa: una combinación de comportamientos de Horde 0.10.0 ante la partición (la minoría relanza
+procesos por una carrera al detectar las caídas, no apaga los suyos, y al curar el perdedor de cada
+conflicto de nombres se reinicia fuera del control del supervisor distribuido). Se decidió aceptarlo
+como limitación conocida. Detalle paso a paso en
+[`docs/distribucion-en-curso.md`](docs/distribucion-en-curso.md) y la decisión en
+[`docs/decisiones.md`](docs/decisiones.md).
