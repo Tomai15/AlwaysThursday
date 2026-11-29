@@ -1431,3 +1431,48 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 - **Elegida:** servicio `balanceador` (`nginx:1.31.10-alpine`) en `docker-compose.yml`, puerto **4000** (el front no cambia), configuración en `nginx/nginx.conf`; los puertos 4001..4003 siguen abiertos. **Round-robin** (default). `proxy_connect_timeout` **10 s**; `max_fails`/`fail_timeout` por defecto (1 fallo → 10 s afuera). Resolución **dinámica** de `nodo1..3` (`resolve` + DNS de Docker `127.0.0.11`): nginx arranca aunque falte un nodo y reincorpora a un nodo que vuelve sin reiniciarse. Contra asumido: un `POST` que ya llegó a un nodo que se cuelga no se reenvía. El manejo del 503 en el front queda como estaba.
 - **Motivo:** pendiente.
 - **Detalle de implementación (Claude):** los nombres se vuelven a resolver cada **5 s** (`resolver ... valid=5s`); sin ese valor nginx usaría el TTL del DNS de Docker y tardaría mucho más en ver un nodo que vuelve.
+
+## 2026-11-28 — Un aviso de oferta por usuario y vuelo
+
+- **Decidido por:** integrante (nombre pendiente de confirmación)
+- **Herramienta IA:** Codex
+- **Contexto:** dos intereses del mismo usuario pueden coincidir con un vuelo. Un interés relanzado por Horde también puede volver a detectar un vuelo que ya avisó.
+- **Opciones consideradas:** recordar los avisos por interés y vuelo, o por usuario y vuelo.
+- **Elegida:** el `Usuario` se hace cargo de un único aviso de oferta por `vuelo_id` y conserva su estado en sus copias. El `:ok` al interés significa que el usuario ya registró el aviso con quórum y se hace cargo del envío. Cuando el usuario se restaura, revisa los pendientes. El resultado de la tarea permite registrar si el proveedor aceptó el envío.
+- **Motivo:** «dos alertas superpuestas deberían de generar un solo aviso».
+
+## 2026-11-28 — Reintentos de ofertas con Resend por SMTP
+
+- **Decidido por:** integrante (nombre pendiente de confirmación)
+- **Herramienta IA:** Codex
+- **Contexto:** si el proveedor acepta un correo y la tarea cae antes de comunicarlo al usuario, al restaurar todavía se ve un aviso pendiente.
+- **Opciones consideradas:** reintentar por SMTP sin clave, dejar el resultado incierto sin reenvío automático o usar un proveedor con clave de idempotencia. Para Resend se consideraron SMTP y HTTP.
+- **Elegida:** usar Resend por SMTP. El primer intento y los reintentos del mismo aviso de oferta llevan el mismo contenido y la misma clave por usuario y vuelo en la cabecera `Resend-Idempotency-Key`. Resend conserva la clave durante 24 horas. [Idempotencia de Resend](https://resend.com/docs/dashboard/emails/idempotency-keys)
+- **Motivo:** menor costo de implementación porque «el proyecto ya usa Swoosh con SMTP».
+
+## 2026-11-28 — Reintentar el aviso pendiente mientras la oferta siga vigente
+
+- **Decidido por:** integrante (nombre pendiente de confirmación)
+- **Herramienta IA:** Codex
+- **Contexto:** tras una caída, el usuario puede recuperar un aviso pendiente cuyo primer intento ocurrió hace más de 24 horas. El proveedor podría haber aceptado el correo sin que esa confirmación haya quedado guardada.
+- **Opciones consideradas:** detener los reintentos al vencer el plazo de idempotencia o seguir intentando mientras la oferta siga vigente.
+- **Elegida:** reintentar el aviso pendiente con la misma clave mientras la oferta siga vigente, incluso después de las 24 horas. Al terminar la oferta se dejan de iniciar reintentos. Un aviso cuya aceptación ya quedó registrada tampoco se reenvía.
+- **Motivo:** «El usuario todavía puede enterarse a tiempo, pero podría recibir un segundo correo si Resend ya había aceptado el primero».
+
+## 2026-11-28 — La tarea de correo coordina los reintentos de oferta
+
+- **Decidido por:** integrante (nombre pendiente de confirmación)
+- **Herramienta IA:** Codex
+- **Contexto:** el usuario guarda la oferta pendiente con quórum. Una tarea puede obtener la aceptación de Resend durante una caída del usuario.
+- **Opciones consideradas:** reintentar en la tarea supervisada o programar en el usuario tareas de un solo intento.
+- **Elegida:** «los coordina la tarea». Una vez que conoce la aceptación, la tarea reintenta solo comunicar ese resultado hasta que el usuario lo guarde.
+- **Motivo:** pendiente de confirmación.
+
+## 2026-11-29 — Recuperar las ofertas pendientes aunque siga viva la tarea original
+
+- **Decidido por:** integrante (nombre pendiente de confirmación)
+- **Herramienta IA:** Codex
+- **Contexto:** al restaurar el usuario, una tarea anterior puede seguir enviando la misma oferta o intentando confirmar que Resend la aceptó.
+- **Opciones consideradas:** mantener un registro de tareas y consultar el aviso antes del envío, o relanzar los pendientes con su correo original y confiar en la clave del proveedor.
+- **Elegida:** el usuario relanza las ofertas pendientes sin registrar tareas. La tarea comunica el resultado con `Usuario.finalizar_aviso_oferta/3`. La respuesta confirma la escritura con quórum. Una aceptación repetida puede confirmarse de nuevo. Si también llega un aviso de cierre, se conserva la aceptación.
+- **Motivo:** «Ambas usan el mismo contenido y la misma clave de Resend por usuario y vuelo. Dentro de las 24 horas, Resend evita el segundo envío».

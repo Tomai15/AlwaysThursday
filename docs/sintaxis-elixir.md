@@ -687,6 +687,19 @@ respuesta = post(build_conn(), "/api/vuelos", datos)   # simula un POST con ese 
 cuerpo = json_response(respuesta, 201)                 # exige código 201 y decodifica el JSON
 ```
 
+En `EnvioMailTest`, `ProveedorControlado` usa `receive do ... after 5_000 -> ... end` para
+esperar el mensaje `:aceptar_correo` hasta cinco segundos. `on_exit(fn -> ... end)` repone la
+configuración de Swoosh al terminar el test. `refute_receive {:intento_smtp, _, _}, 150`
+observa el buzón durante 150 ms para detectar un segundo intento.
+
+La prueba de falta de quórum usa `:erlang.trace(usuario, true, [:send])` para observar la
+respuesta de error del usuario antes de devolver la copia a su grupo. El bloque `after` de
+`try` ejecuta esa limpieza incluso si falla una aserción. En `EnvioMail.vigencia_de_oferta/2`,
+un `catch` antes del `end` de la función captura la salida si el vuelo cae durante la consulta.
+La guarda `when resultado in [:aceptado, :oferta_cerrada]` de `finalizar_aviso_oferta/3`
+admite esos dos resultados. `DateTime.compare/2` devuelve `:lt` cuando el primer instante
+es anterior al segundo.
+
 ---
 
 ## 9. Lo que evitamos (para reconocerlo en internet)

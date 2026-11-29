@@ -117,8 +117,9 @@ Todo se consulta al humano con el formato de `AGENTS.md`, sin recomendar.
   ahí lo bloquearía. Las dos listas son iguales.
 - `Usuario.obtener_vuelos_coincidentes/1` y `obtener_intereses_vuelos/1` devuelven la lista o
   `{:error, :no_disponible}`; `Vuelo.obtener_datos/1` devuelve `{:ok, datos}` o `{:error, :no_disponible}`.
-- Si el `start_envio` del mail falla después de guardar un vuelo coincidente, el `Usuario` contesta
-  `{:error, motivo}` y el `InteresVuelo` reintenta: el aviso puede quedar repetido en `vuelos_coincidentes`.
+- Desde el cambio de avisos de oferta, el `Usuario` guarda la coincidencia y el correo pendiente
+  en la misma escritura con quórum. Si falla el arranque de la tarea, vuelve a encargar el
+  pendiente. Una repetición del interés encuentra el aviso por `vuelo_id`.
 - Al arrancar un nodo, Horde puede relanzarle vuelos antes de que esté el PubSub (está más abajo en la
   raíz): el `handle_continue(:publicar)` fallaría, el `Vuelo` se reinicia y vuelve a restaurarse. No se
   vio en las pruebas.

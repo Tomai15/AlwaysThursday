@@ -3,7 +3,7 @@ defmodule AlwaysThursday.InteresVuelo.InteresVuelo do
   Interés de un usuario en una ruta (y fecha o mes). Se suscribe al tópico de su ruta y avisa al
   `Usuario` de cada vuelo que coincide. Hay uno solo por interés en el cluster: lo ubica Horde
   (`AlwaysThursday.HordeInteresVueloSupervisor`). No tiene copias: si Horde lo relanza, arranca con
-  sus argumentos y `vuelos_notificados` vacío (puede repetir algún mail).
+  sus argumentos y `vuelos_notificados` vacío. El usuario reconoce el vuelo si vuelve a recibirlo.
 
   Si el `Usuario` contesta error (por ejemplo, está restaurando), el aviso queda en
   `avisos_pendientes` (`%{vuelo_id => datos_del_vuelo}`) y se reintenta cada 1 s; recién cuando el

@@ -19,12 +19,19 @@ defmodule AlwaysThursday.EnvioMail.EnvioMailSupervisor do
     DynamicSupervisor.init(strategy: :one_for_one, max_restarts: 100, max_seconds: 10)
   end
 
-  # Recibe un mail ya armado (%Swoosh.Email{}). Devuelve {:ok, pid_envio} cuando el Task ya está
-  # corriendo, sin esperar al SMTP.
+  # Las ofertas incluyen los datos que necesita la tarea para verificar la vigencia.
+  def start_envio({:oferta, _usuario_id, _vuelo_id, _fin_oferta, %Swoosh.Email{}} = envio) do
+    iniciar_tarea(envio)
+  end
+
   def start_envio(%Swoosh.Email{} = mail) do
+    iniciar_tarea(mail)
+  end
+
+  defp iniciar_tarea(envio) do
     especificacion = %{
       id: EnvioMail,
-      start: {EnvioMail, :start_link, [mail]},
+      start: {EnvioMail, :start_link, [envio]},
       restart: :transient
     }
 

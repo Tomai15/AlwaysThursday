@@ -75,7 +75,11 @@ flowchart TB
   nodo y confirma cuando la guardaron más de la mitad de los miembros (2 de 3). Si se cae `nodo1`,
   Horde relanza `v1` en otro nodo y se restaura desde las copias de los demás.
 - Los avisos de interés cruzan nodos: `v1` publica en el PubSub distribuido, el `InteresVuelo` de
-  `nodo3` lo recibe y avisa a `u7` en `nodo2`, que encarga el mail.
+  `nodo3` lo recibe y avisa a `u7` en `nodo2`. El usuario guarda con quórum un solo aviso por
+  vuelo y responde al interés. Una tarea verifica la vigencia y envía el correo por SMTP con
+  una clave de Resend por usuario y vuelo. Tras la aceptación, reintenta únicamente confirmar
+  ese resultado con el usuario. Si el usuario se recupera, relanza los avisos pendientes con el
+  correo original. Dos tareas pueden coincidir durante esa recuperación.
 - El nodo que atiende `GET /api/monitoreo` le pide el resumen al `MonitorDeCarga` de cada nodo.
 
 ## Árbol de supervisión de un nodo

@@ -24,7 +24,9 @@ mix format
 ## Correr el cluster (Docker)
 
 El sistema corre como un cluster de tres nodos, uno por contenedor. Hace falta Docker y el `.env`
-con las variables del mail (ver `.env.example`).
+con las variables del mail (ver `.env.example`). Para las ofertas, los tres nodos deben usar
+la misma cuenta de Resend por SMTP. En `SMTP_PASSWORD` va la clave de API de Resend y en
+`SMTP_FROM` un remitente del dominio verificado. Los tests usan un adaptador simulado.
 
 ```sh
 docker compose up --build    # levanta nodo1, nodo2, nodo3 y el balanceador
