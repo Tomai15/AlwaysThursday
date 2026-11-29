@@ -10,7 +10,7 @@ con sus pros y contras sin recomendar ninguna, y esperar la respuesta antes de i
 
 - Reglas completas: [`AGENTS.md`](AGENTS.md). Codex lo lee automáticamente, y Claude Code lo lee a través de `CLAUDE.md`.
 - Decisiones tomadas: [`docs/decisiones.md`](docs/decisiones.md).
-- Arquitectura (diagramas de despliegue y de supervisión): [`docs/arquitectura.md`](docs/arquitectura.md).
+- [Diagramas de despliegue y supervisión](docs/arquitectura.md) y [recorrido de un aviso de oferta, desde la coincidencia hasta la confirmación](docs/arquitectura.md#avisos-de-oferta-y-recuperación).
 - Trabajo en curso (distribución, para retomar): [`docs/distribucion-en-curso.md`](docs/distribucion-en-curso.md).
 
 ## Desarrollo

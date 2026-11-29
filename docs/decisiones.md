@@ -1434,7 +1434,7 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 
 ## 2026-11-28 — Un aviso de oferta por usuario y vuelo
 
-- **Decidido por:** integrante (nombre pendiente de confirmación)
+- **Decidido por:** Equipo4
 - **Herramienta IA:** Codex
 - **Contexto:** dos intereses del mismo usuario pueden coincidir con un vuelo. Un interés relanzado por Horde también puede volver a detectar un vuelo que ya avisó.
 - **Opciones consideradas:** recordar los avisos por interés y vuelo, o por usuario y vuelo.
@@ -1443,7 +1443,7 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 
 ## 2026-11-28 — Reintentos de ofertas con Resend por SMTP
 
-- **Decidido por:** integrante (nombre pendiente de confirmación)
+- **Decidido por:** Equipo4
 - **Herramienta IA:** Codex
 - **Contexto:** si el proveedor acepta un correo y la tarea cae antes de comunicarlo al usuario, al restaurar todavía se ve un aviso pendiente.
 - **Opciones consideradas:** reintentar por SMTP sin clave, dejar el resultado incierto sin reenvío automático o usar un proveedor con clave de idempotencia. Para Resend se consideraron SMTP y HTTP.
@@ -1452,7 +1452,7 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 
 ## 2026-11-28 — Reintentar el aviso pendiente mientras la oferta siga vigente
 
-- **Decidido por:** integrante (nombre pendiente de confirmación)
+- **Decidido por:** Equipo4
 - **Herramienta IA:** Codex
 - **Contexto:** tras una caída, el usuario puede recuperar un aviso pendiente cuyo primer intento ocurrió hace más de 24 horas. El proveedor podría haber aceptado el correo sin que esa confirmación haya quedado guardada.
 - **Opciones consideradas:** detener los reintentos al vencer el plazo de idempotencia o seguir intentando mientras la oferta siga vigente.
@@ -1461,16 +1461,16 @@ Las reglas están en [`AGENTS.md`](../AGENTS.md). Cada entrada nueva va al final
 
 ## 2026-11-28 — La tarea de correo coordina los reintentos de oferta
 
-- **Decidido por:** integrante (nombre pendiente de confirmación)
+- **Decidido por:** Equipo4
 - **Herramienta IA:** Codex
 - **Contexto:** el usuario guarda la oferta pendiente con quórum. Una tarea puede obtener la aceptación de Resend durante una caída del usuario.
 - **Opciones consideradas:** reintentar en la tarea supervisada o programar en el usuario tareas de un solo intento.
 - **Elegida:** «los coordina la tarea». Una vez que conoce la aceptación, la tarea reintenta solo comunicar ese resultado hasta que el usuario lo guarde.
-- **Motivo:** pendiente de confirmación.
+- **Motivo:** «porque la tarea ya sabe que Resend aceptó el correo y puede volver a avisarle al usuario sin mandar otro mail».
 
 ## 2026-11-29 — Recuperar las ofertas pendientes aunque siga viva la tarea original
 
-- **Decidido por:** integrante (nombre pendiente de confirmación)
+- **Decidido por:** Equipo4
 - **Herramienta IA:** Codex
 - **Contexto:** al restaurar el usuario, una tarea anterior puede seguir enviando la misma oferta o intentando confirmar que Resend la aceptó.
 - **Opciones consideradas:** mantener un registro de tareas y consultar el aviso antes del envío, o relanzar los pendientes con su correo original y confiar en la clave del proveedor.

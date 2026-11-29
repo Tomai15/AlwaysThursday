@@ -1,11 +1,13 @@
 # Distribución: estado y traspaso
 
 Documento de traspaso para retomar el trabajo, con cualquier persona o IA. Las decisiones están en
-[`decisiones.md`](decisiones.md) (entradas del 2026-11-10 al 2026-11-23); acá está el resumen de lo
+[`decisiones.md`](decisiones.md) (distribución desde el 10 de noviembre y avisos de oferta del 28 y 29 de noviembre de 2026). Acá está el resumen de lo
 implementado, cómo correrlo y **lo que falta** (sección "Cómo seguir"). Las reglas de trabajo con IA siguen siendo las de [`AGENTS.md`](../AGENTS.md):
 **cada punto abierto se consulta al humano, sin recomendar.**
 
-**Estado al 2026-11-23:** **distribución y monitoreo implementados.** El cluster corre en Docker
+**Estado al 29 de noviembre de 2026.** Están implementados la distribución, el monitoreo y la recuperación de avisos de oferta. Pasaron las 21 pruebas de la suite en un nodo con correo simulado. Cinco cubren alertas superpuestas, recuperación con dos tareas, vencimiento, asientos agotados y pérdida de quórum luego de la aceptación de SMTP. [Pruebas de correo](../test/always_thursday/envio_mail_test.exs)
+
+**Verificación anterior, al 23 de noviembre de 2026.** El cluster corre en Docker
 (`docker compose up --build`, nodos `nodo1..3` en `localhost:4001..4003` y un balanceador nginx en `localhost:4000`) porque Gossip no funciona
 con varios nodos en una misma PC con Windows. `mix test`: 16 de 16. Verificado con los 3 contenedores:
 formación del cluster por Gossip, copias en los 3 nodos, caída del nodo del vuelo (Horde lo relanza y se
@@ -31,7 +33,7 @@ vuelo), rechazo con 503 sin mayoría y `GET /api/monitoreo` (conteos, pico y nod
 | Cluster | **libcluster 3.4.1** con **Gossip**, configuración por defecto, **en Docker** (`docker-compose.yml`, un contenedor por nodo). En una misma PC con Windows Gossip falla con `:eaddrinuse`, por eso no se corre el cluster fuera de Docker. |
 | Copias | Una copia en **cada nodo**: un **`GenServer`** (`VueloRespaldo`/`UsuarioRespaldo`) por vuelo/usuario por nodo. Guarda solo versiones mayores y contesta `:guardado`/`:ignorado` (la misma versión cuenta como guardado). Al arrancar se pone al día con las otras copias sin bloquearse. La de vuelo termina sola al recibir la lápida. |
 | Encontrar las copias | Un grupo **`:pg`** por vuelo/usuario (`{:vuelo, id}` / `{:usuario, id}`) en el scope **`AlwaysThursday.GruposDeCopias`**. El `Vuelo` consulta `:pg.get_members` en cada escritura. No hay `Registry` de respaldos. |
-| Versión | `{época, nodo, contador}` en el estado de `Vuelo` y `Usuario`, comparada en ese orden. Al arrancar/relanzarse: época más alta vista en la restauración + 1, con el nodo propio. El contador sube en cada escritura **aunque se rechace**. Un Agent ignora estados con versión menor o igual (fencing del proceso viejo). |
+| Versión | `{época, nodo, contador}` en el estado de `Vuelo` y `Usuario`, comparada en ese orden. Al restaurar, la época sube a la más alta observada + 1, con el nodo propio. El contador sube en cada escritura **aunque se rechace**. La copia ignora las versiones anteriores y reconoce una versión igual como ya guardada. |
 | Escritura | Estado completo a **todas** las copias en paralelo con `Task.Supervisor.async_stream_nolink` (`VueloTareasSupervisor`/`Usuario.UsuarioTareasSupervisor`); se cuentan los **nodos distintos** que guardaron; recién después se contesta al cliente y se mandan los avisos/mails. |
 | Réplica lenta/caída | Si vence el timeout, en esa escritura no se la espera **siempre que quede mayoría**; sigue en el grupo y la próxima escritura la pone al día. |
 | Escritura sin mayoría (timeout) | `{:error, :no_disponible}` (la API responde **503**), el mismo error que "restaurando" y "cerrando". El cambio no se aplica, pero puede haber quedado en alguna copia y "resucitar" en una restauración (aceptado). |
@@ -44,10 +46,11 @@ vuelo), rechazo con 503 sin mayoría y `GET /api/monitoreo` (conteos, pico y nod
 | Monitoreo | `AlwaysThursday.Monitoreo.MonitorDeCarga`, uno por nodo: requests/s, duración promedio, vuelos y usuarios del nodo, procesos y run queue; reporta cada **5 s**; pico = más de **50 requests/s**; `GET /api/monitoreo` junta los resúmenes de la lista fija de miembros, nodo por nodo (2026-11-23: handler de `:telemetry` con `call`, métricas acumuladas desde el arranque, ver `decisiones.md`). |
 | Restauración | Un `Vuelo` relanzado por Horde pide el estado a **todos** los miembros del grupo y toma la versión más alta. Grupo vacío = nuevo. Tienen que contestar copias de **más de la mitad** de los miembros (quórums que se intersecan). Si no se junta: el `init` **no falla**, el proceso queda "restaurando" (restaura en `handle_continue`), reintenta **cada 1 s** y contesta a todo el mismo error que una escritura sin mayoría. |
 | Aviso de interés a un `Usuario` no disponible | Si el `Usuario` contesta error, el `InteresVuelo` reintenta **cada 1 s** hasta que lo acepte; recién ahí marca el vuelo como notificado. Si el `call` sale (timeout, `noproc`): let it crash, y el escaneo al reiniciar reenvía el aviso. En el escaneo se saltean los vuelos que contestan error. |
-| Nodo nuevo | Un **sincronizador** por nodo, **al arrancar y en cada `:nodeup`** (2026-11-22), recorre `:pg.which_groups` y crea los Agents faltantes copiando la versión más alta. El `Vuelo` no participa. |
-| Agent caído en nodo vivo | (Ahora "copia caída".) La reinicia su supervisor (`:transient`) con los argumentos originales y se pone al día con las otras copias. |
+| Nodo nuevo | Un **sincronizador** por nodo, **al arrancar y en cada `:nodeup`** (2026-11-22), recorre `:pg.which_groups` y crea las copias faltantes a partir de la versión más alta. |
+| Copia caída en un nodo vivo | La reinicia su supervisor (`:transient`) y se pone al día con las otras copias. |
 | Árbol por nodo | `CopiasRootSupervisor` (`:rest_for_one`): scope `AlwaysThursday.GruposDeCopias` → `CopiasEntidadesSupervisor` (`:one_for_one`) → `VueloRespaldoRootSupervisor` y `UsuarioRespaldoRootSupervisor` (cada uno `:rest_for_one`: supervisor de respaldos → `VueloSincronizador`/`UsuarioSincronizador`). |
-| `InteresVuelo` | **Solo Horde, sin copias.** Sus Horde van dentro de `InteresVueloRootSupervisor` (`:rest_for_one`: PubSub → `HordeInteresVueloRegistry` → `HordeInteresVueloSupervisor`). Si cae un nodo, Horde lo relanza con sus argumentos; se pierde `vuelos_notificados` (un mail repetido es aceptable). |
+| `InteresVuelo` | Horde lo relanza con sus argumentos. El interés vuelve a escanear con `vuelos_notificados` vacío. Si repite una coincidencia, `Usuario` la reconoce por `vuelo_id` en su estado replicado. |
+| Correo de oferta | Al recuperar su estado, `Usuario` relanza los pendientes. Dos tareas pueden coincidir con la misma clave de Resend. La ventana de idempotencia es de 24 horas. [Flujo de envío y confirmación](arquitectura.md#avisos-de-oferta-y-recuperación) |
 | Puerto HTTP | Número final del nombre del nodo + 4000 (`nodo2@...` → 4002); sin nombre o sin número → 4000. El Endpoint escucha en `0.0.0.0` en dev (para Docker). |
 
 ## Cómo correrlo y verificarlo
@@ -60,10 +63,10 @@ docker compose down
 mix test                       # local, sin Docker: cluster de 1 nodo (nonode@nohost)
 ```
 
-Hace falta el `.env` (ver `.env.example`): `docker-compose.yml` lo pasa con `env_file`. **Ojo:** con el
-`.env` real los mails salen de verdad (compra confirmada, reserva cancelada al vencer la oferta). Para
-probar sin mandar mails, usar un `vuelo_tiempo_oferta_minutos` largo y no comprar, o apuntar
-`SMTP_RELAY` a un servidor inexistente.
+Docker Compose pasa el `.env` a los tres nodos. Con credenciales reales, las coincidencias de
+oferta, compras confirmadas y reservas canceladas pueden enviar correo. Para verificar los
+reintentos con un proveedor simulado, ejecutar `mix test test/always_thursday/envio_mail_test.exs`.
+La [configuración de ejemplo](../.env.example) usa Resend por SMTP.
 
 Para mirar el estado del cluster desde adentro (nodos conectados, grupos `:pg`, copias locales, en qué
 nodo corre un vuelo), conectarse con un nodo oculto (`--hidden`, para no alterar la malla de nodos):
@@ -104,8 +107,7 @@ Todo se consulta al humano con el formato de `AGENTS.md`, sin recomendar.
    mantener lo más posible la consistencia".
 4. **Vulnerabilidades conocidas: decidido no actualizar (2026-11-23).** Dos aplican (`plug` multipart,
    `idna` en el dominio del mail) y dos no (`phoenix` Presence/sockets); detalle en `decisiones.md`.
-5. **Dudas para los profes** (sección de abajo) y **otros pendientes del TP** (documentación de
-   arquitectura con diagrama, clientes de prueba).
+5. **Dudas para los profes.** Los límites de escalabilidad y membresía siguen en la sección de preguntas. Para preparar la demo, usar los diagramas y clientes enlazados al final.
 6. **Front: resuelto el 2026-11-23** con un balanceador nginx (`balanceador` en `docker-compose.yml`,
    `nginx/nginx.conf`) en el puerto 4000, round-robin y resolución dinámica de los nodos; el front no
    cambió. El 503 se sigue mostrando como cualquier otro error (decidido dejarlo así).
@@ -211,7 +213,8 @@ PubSub de `c` (código temporal, ya borrado):
 - El vuelo más demandado es un único proceso: escalar en nodos no lo acelera.
 - ¿Es aceptable que sacar nodos requiera un paso manual (función de baja) o un reinicio escalonado?
 
-## Otros pendientes del TP (fuera de la distribución)
+## Material para la demo
 
-Documentación de arquitectura con diagrama y clientes de prueba (monitoreo y Docker ya están hechos).
-Los tests automáticos no entran en el TP: no agregar nuevos, solo adaptar los existentes.
+- [Diagramas de despliegue y supervisión, y recuperación de avisos de oferta](arquitectura.md).
+- [Colección de Postman](AlwaysThursday.postman_collection.json) y [frontend de prueba](../frontend/).
+- [Pruebas automatizadas del proyecto](../test/) para verificar el comportamiento antes de la presentación.

@@ -1,6 +1,6 @@
 # Arquitectura
 
-Diagramas del sistema tal como está implementado (2026-11-23). El detalle de cada decisión está en
+Diagramas del sistema tal como está implementado al 29 de noviembre de 2026. El detalle de cada decisión está en
 [`decisiones.md`](decisiones.md) y el resumen de la distribución en
 [`distribucion-en-curso.md`](distribucion-en-curso.md).
 
@@ -10,7 +10,7 @@ Diagramas del sistema tal como está implementado (2026-11-23). El detalle de ca
 flowchart TB
     CLIENTE(["Navegador<br>front React · Vite :5173<br>proxy /api → :4000"])
     NGINX["nginx · balanceador :4000<br>round-robin · resolución dinámica<br>saltea nodos caídos"]
-    SMTP["servidor SMTP"]
+    SMTP["Resend · SMTP"]
 
     CLIENTE -- "/api/..." --> NGINX
 
@@ -59,8 +59,10 @@ flowchart TB
 
     V1 -. "PubSub: vuelo_creado" .-> I3
     I3 -- "avisá vuelo coincidente" --> U7
-    U7 -- "encargá el mail" --> MAIL
-    MAIL --> SMTP
+    U7 -- "encarga la oferta pendiente" --> MAIL
+    MAIL -- "consulta vigencia y asientos" --> V1
+    MAIL -- "correo con clave por usuario y vuelo" --> SMTP
+    MAIL -- "comunica el resultado para guardarlo con quórum" --> U7
 
     EP2 -. "GET /api/monitoreo<br>resumen de cada nodo" .-> MON1
     EP2 -.-> MON2
@@ -74,13 +76,29 @@ flowchart TB
 - Escritura con quórum: el dueño (`Vuelo`/`Usuario`) manda el estado completo a su copia en **cada**
   nodo y confirma cuando la guardaron más de la mitad de los miembros (2 de 3). Si se cae `nodo1`,
   Horde relanza `v1` en otro nodo y se restaura desde las copias de los demás.
-- Los avisos de interés cruzan nodos: `v1` publica en el PubSub distribuido, el `InteresVuelo` de
-  `nodo3` lo recibe y avisa a `u7` en `nodo2`. El usuario guarda con quórum un solo aviso por
-  vuelo y responde al interés. Una tarea verifica la vigencia y envía el correo por SMTP con
-  una clave de Resend por usuario y vuelo. Tras la aceptación, reintenta únicamente confirmar
-  ese resultado con el usuario. Si el usuario se recupera, relanza los avisos pendientes con el
-  correo original. Dos tareas pueden coincidir durante esa recuperación.
+- Al publicar `v1`, la aerolínea recibe un `201` con el vuelo creado. El evento de PubSub llega a los intereses suscriptos. El procesamiento de las coincidencias y el envío de los correos pueden seguir después de esa respuesta.
 - El nodo que atiende `GET /api/monitoreo` le pide el resumen al `MonitorDeCarga` de cada nodo.
+
+## Avisos de oferta y recuperación
+
+Si dos alertas de `u7` coinciden con `v1`, ambas llaman a `Usuario.notificar_vuelo_coincidente/2`.
+El primer aviso agrega el vuelo a `vuelos_coincidentes`, la lista que consulta el frontend, y guarda
+una entrada en `avisos_de_oferta` bajo el mismo `vuelo_id`. Ambos cambios se replican en una sola
+escritura. El `:ok` que recibe el interés significa que `Usuario` se hizo cargo del aviso.
+Las coincidencias siguientes encuentran esa entrada y reciben `:ok` sin encargar otra tarea.
+
+| Estado en las copias de `Usuario` | Qué ocurre |
+|---|---|
+| `:pendiente` | Conserva el correo original y el fin de la oferta. La tarea comprueba el plazo y los asientos antes de enviar. Si el vuelo está temporalmente inaccesible, vuelve a consultarlo mientras quede tiempo. |
+| `:aceptado` | Resend aceptó el mensaje por SMTP y el usuario guardó ese resultado con quórum. Hasta lograr esa escritura, la tarea viva espera un segundo entre llamadas a `Usuario.finalizar_aviso_oferta/3` y reintenta solo la confirmación. |
+| `:oferta_cerrada` | La tarea detectó que venció la oferta o que se agotaron los asientos y comunicó el cierre. Si otra tarea ya obtuvo la aceptación de SMTP, prevalece `:aceptado`. |
+
+Al restaurarse, `Usuario` relanza los pendientes. La tarea original puede seguir viva. Ambas usan
+el mismo correo y la misma cabecera `Resend-Idempotency-Key`, con valor `oferta/{usuario_id}/{vuelo_id}`.
+Resend conserva la clave durante 24 horas. Pasado ese plazo, si el resultado sigue incierto y la
+oferta continúa vigente, el sistema reintenta y acepta el riesgo de un segundo correo. Compra
+confirmada y reserva cancelada tienen su propio flujo de avisos por `cast`.
+Ver las [decisiones sobre avisos de oferta](decisiones.md#2026-11-28--un-aviso-de-oferta-por-usuario-y-vuelo).
 
 ## Árbol de supervisión de un nodo
 
