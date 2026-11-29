@@ -94,12 +94,21 @@ defmodule AlwaysThursday.Usuario.Usuario do
     )
   end
 
-  # Es un call: devuelve :ok cuando el aviso quedó guardado con quórum y el mail encargado, o
-  # {:error, motivo} (por ejemplo :no_disponible). El InteresVuelo reintenta ante un error.
+  # El :ok confirma que este usuario se hizo cargo de la coincidencia.
   def notificar_vuelo_coincidente(usuario_id, datos_vuelo) do
     GenServer.call(
       nombre_del_proceso(usuario_id),
       {:notificar_vuelo_coincidente, datos_vuelo},
+      @tiempo_maximo_cliente_ms
+    )
+  end
+
+  # La tarea puede repetir la confirmación si se perdió la respuesta del usuario.
+  def finalizar_aviso_oferta(usuario_id, vuelo_id, resultado)
+      when resultado in [:aceptado, :oferta_cerrada] do
+    GenServer.call(
+      nombre_del_proceso(usuario_id),
+      {:finalizar_aviso_oferta, vuelo_id, resultado},
       @tiempo_maximo_cliente_ms
     )
   end
@@ -162,6 +171,12 @@ defmodule AlwaysThursday.Usuario.Usuario do
 
   def handle_continue(:restaurar, estado_proceso) do
     restaurar(estado_proceso)
+  end
+
+  def handle_continue({:encargar_oferta, vuelo_id}, estado_proceso) do
+    usuario = estado_proceso.usuario
+    encargar_si_pendiente(usuario, vuelo_id)
+    {:noreply, estado_proceso}
   end
 
   # ---------------------------------------------------------------------------------------------
@@ -239,26 +254,54 @@ defmodule AlwaysThursday.Usuario.Usuario do
   # Primero se guarda con quórum; el mail sale solo si se confirmó.
   def handle_call({:notificar_vuelo_coincidente, datos_vuelo}, _from, estado_proceso) do
     usuario = estado_proceso.usuario
-    vuelos_actualizados = [datos_vuelo | usuario.vuelos_coincidentes]
-    usuario_con_aviso = %{usuario | vuelos_coincidentes: vuelos_actualizados}
 
-    case escribir_con_quorum(estado_proceso, usuario_con_aviso) do
-      {:rechazado, estado_sin_cambios} ->
-        {:reply, {:error, :no_disponible}, estado_sin_cambios}
+    if Map.has_key?(usuario.avisos_de_oferta, datos_vuelo.vuelo_id) do
+      {:reply, :ok, estado_proceso}
+    else
+      mail = armar_mail_vuelo_coincidente(usuario, datos_vuelo)
+      aviso = %{estado: :pendiente, mail: mail, fin_oferta: datos_vuelo.vuelo_fin_oferta}
+      avisos_actualizados = Map.put(usuario.avisos_de_oferta, datos_vuelo.vuelo_id, aviso)
 
-      {:confirmado, estado_confirmado} ->
-        mail = armar_mail_vuelo_coincidente(usuario.mail_usuario, datos_vuelo)
+      usuario_con_aviso = %{
+        usuario
+        | vuelos_coincidentes: [datos_vuelo | usuario.vuelos_coincidentes],
+          avisos_de_oferta: avisos_actualizados
+      }
 
-        # El :ok de este call significa que el Task del mail ya arrancó, no que el SMTP contestó.
-        case EnvioMailSupervisor.start_envio(mail) do
-          {:ok, _pid_envio} -> {:reply, :ok, estado_confirmado}
-          {:error, motivo} -> {:reply, {:error, motivo}, estado_confirmado}
-        end
+      case escribir_con_quorum(estado_proceso, usuario_con_aviso) do
+        {:rechazado, estado_sin_cambios} ->
+          {:reply, {:error, :no_disponible}, estado_sin_cambios}
+
+        {:confirmado, estado_confirmado} ->
+          {:reply, :ok, estado_confirmado, {:continue, {:encargar_oferta, datos_vuelo.vuelo_id}}}
+      end
     end
   end
 
   def handle_call(:obtener_vuelos_coincidentes, _from, estado_proceso) do
     {:reply, estado_proceso.usuario.vuelos_coincidentes, estado_proceso}
+  end
+
+  def handle_call({:finalizar_aviso_oferta, vuelo_id, resultado}, _from, estado_proceso) do
+    usuario = estado_proceso.usuario
+
+    case Map.fetch(usuario.avisos_de_oferta, vuelo_id) do
+      :error ->
+        {:reply, {:error, :no_encontrado}, estado_proceso}
+
+      {:ok, %{estado: estado_actual}}
+      when estado_actual == resultado or estado_actual == :aceptado ->
+        {:reply, :ok, estado_proceso}
+
+      {:ok, _aviso} ->
+        # Si dos tareas terminan fuera de orden, la aceptación de SMTP prevalece sobre el cierre.
+        avisos = Map.put(usuario.avisos_de_oferta, vuelo_id, %{estado: resultado})
+
+        case escribir_con_quorum(estado_proceso, %{usuario | avisos_de_oferta: avisos}) do
+          {:confirmado, estado_confirmado} -> {:reply, :ok, estado_confirmado}
+          {:rechazado, estado_anterior} -> {:reply, {:error, :no_disponible}, estado_anterior}
+        end
+    end
   end
 
   # ---------------------------------------------------------------------------------------------
@@ -279,6 +322,11 @@ defmodule AlwaysThursday.Usuario.Usuario do
 
   def handle_info(:reintentar_restauracion, estado_proceso) do
     restaurar(estado_proceso)
+  end
+
+  def handle_info({:encargar_oferta, vuelo_id}, estado_proceso) do
+    encargar_si_pendiente(estado_proceso.usuario, vuelo_id)
+    {:noreply, estado_proceso}
   end
 
   # Vuelve a intentar guardar, en orden, los avisos que quedaron pendientes.
@@ -343,6 +391,29 @@ defmodule AlwaysThursday.Usuario.Usuario do
     %{usuario | reservas_canceladas: [datos_cancelacion | usuario.reservas_canceladas]}
   end
 
+  defp encargar_si_pendiente(usuario, vuelo_id) do
+    aviso = Map.fetch!(usuario.avisos_de_oferta, vuelo_id)
+
+    if aviso.estado == :pendiente do
+      envio = {:oferta, usuario.usuario_id, vuelo_id, aviso.fin_oferta, aviso.mail}
+      # El supervisor local puede estar reiniciándose. El aviso ya está guardado con quórum.
+      resultado =
+        try do
+          EnvioMailSupervisor.start_envio(envio)
+        catch
+          :exit, _motivo -> {:error, :no_disponible}
+        end
+
+      case resultado do
+        {:ok, _pid_envio} ->
+          :ok
+
+        {:error, _motivo} ->
+          Process.send_after(self(), {:encargar_oferta, vuelo_id}, @espera_entre_reintentos_ms)
+      end
+    end
+  end
+
   # ---------------------------------------------------------------------------------------------
   # Creación y restauración
   # ---------------------------------------------------------------------------------------------
@@ -374,6 +445,7 @@ defmodule AlwaysThursday.Usuario.Usuario do
     usuario_inicial = %{
       usuario_id: usuario_id,
       mail_usuario: mail_usuario,
+      avisos_de_oferta: %{},
       vuelos_coincidentes: [],
       compras_confirmadas: [],
       reservas_canceladas: [],
@@ -416,6 +488,13 @@ defmodule AlwaysThursday.Usuario.Usuario do
       usuario_mas_reciente = UsuarioRespaldo.estado_mas_reciente(estados_leidos)
       {epoca_mas_alta, _nodo, _contador} = usuario_mas_reciente.version
       usuario_restaurado = %{usuario_mas_reciente | version: {epoca_mas_alta + 1, node(), 0}}
+
+      Enum.each(usuario_restaurado.avisos_de_oferta, fn {vuelo_id, aviso} ->
+        if aviso.estado == :pendiente do
+          send(self(), {:encargar_oferta, vuelo_id})
+        end
+      end)
+
       {:noreply, %{estado_proceso | restaurando: false, usuario: usuario_restaurado}}
     else
       Process.send_after(self(), :reintentar_restauracion, @espera_entre_reintentos_ms)
@@ -458,18 +537,22 @@ defmodule AlwaysThursday.Usuario.Usuario do
   # Armado de mails (solo texto, una línea por dato, fechas y horas en ISO)
   # ---------------------------------------------------------------------------------------------
 
-  defp armar_mail_vuelo_coincidente(mail_usuario, datos_vuelo) do
-    armar_mail(
-      mail_usuario,
-      "Apareció un vuelo que coincide con tu interés",
-      [
-        "Origen: #{datos_vuelo.vuelo_origen}",
-        "Destino: #{datos_vuelo.vuelo_destino}",
-        "Fecha de salida: #{Date.to_iso8601(datos_vuelo.vuelo_fecha_salida)}",
-        "Hora de salida: #{Time.to_iso8601(datos_vuelo.vuelo_hora_salida)}",
-        "Vuelo: #{datos_vuelo.vuelo_nombre}"
-      ]
-    )
+  defp armar_mail_vuelo_coincidente(usuario, datos_vuelo) do
+    mail =
+      armar_mail(
+        usuario.mail_usuario,
+        "Apareció un vuelo que coincide con tu interés",
+        [
+          "Origen: #{datos_vuelo.vuelo_origen}",
+          "Destino: #{datos_vuelo.vuelo_destino}",
+          "Fecha de salida: #{Date.to_iso8601(datos_vuelo.vuelo_fecha_salida)}",
+          "Hora de salida: #{Time.to_iso8601(datos_vuelo.vuelo_hora_salida)}",
+          "Vuelo: #{datos_vuelo.vuelo_nombre}"
+        ]
+      )
+
+    clave_idempotencia = "oferta/#{usuario.usuario_id}/#{datos_vuelo.vuelo_id}"
+    Swoosh.Email.header(mail, "Resend-Idempotency-Key", clave_idempotencia)
   end
 
   defp armar_mail_del_aviso(mail_usuario, {:compra_confirmada, datos_compra}) do

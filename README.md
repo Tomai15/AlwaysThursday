@@ -28,7 +28,9 @@ Todo corre en Docker: tres nodos Elixir (`nodo1..3`), un balanceador nginx y el 
 
 - **Docker Desktop** abierto (tiene que decir que está corriendo antes de usar `docker compose`).
 - Un archivo **`.env`** en la raíz con los datos del mail: copiar `.env.example` y completarlo. Sin
-  él, `docker compose` no arranca.
+  él, `docker compose` no arranca. Los mails salen por **Resend** (SMTP): en `SMTP_PASSWORD` va la
+  clave de API de Resend y en `SMTP_FROM` un remitente del dominio verificado. Los tres nodos usan
+  la misma cuenta. Los tests usan un adaptador simulado.
 
 > **Ojo con los mails:** con datos reales, los mails salen de verdad (compra confirmada, vuelo
 > coincidente, reserva vencida). Para probar sin mandar nada, poné en el `.env`

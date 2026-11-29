@@ -319,13 +319,13 @@ opciones_tls = [
   server_name_indication: String.to_charlist(relay), # el nombre del servidor al que nos conectamos
   depth: 99,                                         # cuántos certificados intermedios se aceptan
   customize_hostname_check: [
-    match_fun: :public_key.pkix_verify_hostname_match_fun(:https) # acepta comodines como *.gmail.com
+    match_fun: :public_key.pkix_verify_hostname_match_fun(:https) # compara el nombre del relay con el certificado
   ]
 ]
 ```
 
-`String.to_charlist/1` pasa un string de Elixir (`"smtp.gmail.com"`) a la lista de caracteres que
-esperan muchas funciones de Erlang (`~c"smtp.gmail.com"`).
+`String.to_charlist/1` pasa un string de Elixir (`"smtp.resend.com"`) a la lista de caracteres que
+esperan muchas funciones de Erlang (`~c"smtp.resend.com"`).
 
 ### Pegar listas: `++`
 `lista1 ++ lista2` devuelve una lista nueva con los elementos de las dos, en ese orden.
@@ -367,7 +367,7 @@ levantar.
 
 ```elixir
 Task.start_link(fn ->
-  enviar(mail)
+  enviar(envio)
 end)
 
 Process.sleep(@espera_antes_de_reintentar_ms)
@@ -386,7 +386,7 @@ siempre, aunque el proceso no exista). Lo recibe `handle_cast(mensaje, estado)`,
 
 ```elixir
 GenServer.cast(
-  {:via, Registry, {AlwaysThursday.UsuarioRegistry, usuario_id}},
+  nombre_del_proceso(usuario_id),
   {:notificar_compra_confirmada, datos_compra}
 )
 ```
@@ -421,10 +421,14 @@ vuelve a levantar solo si terminó mal.
 ```elixir
 %{
   id: EnvioMail,
-  start: {EnvioMail, :start_link, [mail]},
+  start: {EnvioMail, :start_link, [envio]},
   restart: :transient
 }
 ```
+
+Para una oferta, `envio` es la tupla `{:oferta, usuario_id, vuelo_id, fin_oferta, mail}`.
+El patrón de `enviar/1` extrae esos datos para consultar el vuelo y confirmar el resultado al usuario.
+Para compras y cancelaciones, `envio` es el propio `%Swoosh.Email{}`.
 
 ### `Agent`: un proceso que solo guarda un valor
 > Ya no se usa: desde el 2026-11-22 las copias (`VueloRespaldo`, `UsuarioRespaldo`) son `GenServer`.
@@ -698,6 +702,19 @@ Tests de la API (`Phoenix.ConnTest`):
 respuesta = post(build_conn(), "/api/vuelos", datos)   # simula un POST con ese cuerpo
 cuerpo = json_response(respuesta, 201)                 # exige código 201 y decodifica el JSON
 ```
+
+En `EnvioMailTest`, `ProveedorControlado` usa `receive do ... after 5_000 -> ... end` para
+esperar el mensaje `:aceptar_correo` hasta cinco segundos. `on_exit(fn -> ... end)` repone la
+configuración de Swoosh al terminar el test. `refute_receive {:intento_smtp, _, _}, 150`
+observa el buzón durante 150 ms para detectar un segundo intento.
+
+La prueba de falta de quórum usa `:erlang.trace(usuario, true, [:send])` para observar la
+respuesta de error del usuario antes de devolver la copia a su grupo. El bloque `after` de
+`try` ejecuta esa limpieza incluso si falla una aserción. En `EnvioMail.vigencia_de_oferta/2`,
+un `catch` antes del `end` de la función captura la salida si el vuelo cae durante la consulta.
+La guarda `when resultado in [:aceptado, :oferta_cerrada]` de `finalizar_aviso_oferta/3`
+admite esos dos resultados. `DateTime.compare/2` devuelve `:lt` cuando el primer instante
+es anterior al segundo.
 
 ---
 
