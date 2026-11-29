@@ -8,7 +8,8 @@ defmodule AlwaysThursdayWeb.ReservaController do
     * `POST /api/vuelos/:vuelo_id/reservas/:usuario_id/compra` con
       `{"ventana": n, "pasillo": n, "centro": n, "cualquiera": n}` (los que faltan valen 0) compra
       los asientos. Responde 201 con los asientos asignados, 400 si el pedido es inválido, 404 si
-      el vuelo no existe (o ya cerró) y 409 si no hay reserva, ya compró o no hay lugar.
+      el vuelo no existe (o ya cerró) y 409 si no hay reserva, ya compró, no hay lugar o el vuelo
+      cerró mientras la compra esperaba (se vendió el último asiento).
 
   Los errores del dominio (409) responden `{"errors": {"motivo": …}}`.
   """
@@ -68,6 +69,10 @@ defmodule AlwaysThursdayWeb.ReservaController do
           {:error, :vuelo_inexistente} ->
             conn_con_estado = put_status(conn, 404)
             json(conn_con_estado, %{errors: %{vuelo_id: "no existe"}})
+
+          {:error, :vuelo_cerrado} ->
+            conn_con_estado = put_status(conn, 409)
+            json(conn_con_estado, %{errors: %{motivo: "el vuelo ya cerró"}})
 
           {:error, :sin_reserva} ->
             conn_con_estado = put_status(conn, 409)

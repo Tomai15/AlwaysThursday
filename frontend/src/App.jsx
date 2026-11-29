@@ -6,6 +6,7 @@ import Inicio from './paginas/Inicio.jsx'
 import Reserva from './paginas/Reserva.jsx'
 import MisViajes from './paginas/MisViajes.jsx'
 import Aerolinea from './paginas/Aerolinea.jsx'
+import Monitoreo from './paginas/Monitoreo.jsx'
 
 export default function App() {
   const [sesion, setSesion] = useEstadoGuardado('lv_sesion', null)
@@ -44,7 +45,9 @@ export default function App() {
   const enPortal = pagina.nombre === 'aerolinea'
 
   let contenido
-  if (enPortal) {
+  if (pagina.nombre === 'monitoreo') {
+    contenido = <Monitoreo />
+  } else if (enPortal) {
     contenido = <Aerolinea />
   } else if (!sesion) {
     contenido = <Ingresar onIngresar={setSesion} />
@@ -105,6 +108,9 @@ export default function App() {
             </UnstyledButton>
 
             <Group gap="xs">
+              <Button variant="subtle" color="white" onClick={() => setPagina({ nombre: 'monitoreo' })}>
+                Monitoreo
+              </Button>
               {!enPortal && sesion && (
                 <>
                   <Button variant="subtle" color="white" onClick={() => setPagina({ nombre: 'inicio' })}>

@@ -71,6 +71,27 @@ docker network connect alwaysthursday_default alwaysthursday-nodo1-1       # cur
   [`docs/arquitectura.md`](docs/arquitectura.md), y
   [limitaciones conocidas](docs/arquitectura.md#limitaciones-conocidas).
 
+## Pruebas automatizadas contra el cluster
+
+Con el cluster levantado (`docker compose up -d --build`), desde la raíz del repo:
+
+```sh
+elixir scripts/pruebas_cluster.exs
+```
+
+Prueba el flujo completo por la API, la **sobreventa** (100 usuarios compran a la vez un vuelo de
+10 asientos: tienen que venderse exactamente 10) y la **caída de cada nodo** (lo mata con
+`docker compose kill`, verifica que el vuelo sigue con su reserva y su compra, y lo vuelve a
+levantar). Imprime ✔/✘ por verificación y termina con código 1 si algo falla. Tarda unos minutos y
+la primera vez descarga la librería Req.
+
+Desde el front, la página **Monitoreo** (http://localhost:5173) muestra cada nodo y se actualiza
+cada 5 s. Tiene dos botones: **Generar carga** (2.000 consultas, 50 a la vez) y **Probar
+sobreventa** (lo mismo que el script, sin las caídas).
+
+Los usuarios de prueba usan `delivered@resend.dev`, la dirección de prueba de Resend: cada
+sobreventa manda unos 100 mails simulados que cuentan para el cupo de la cuenta.
+
 ## Tests
 
 ```sh

@@ -137,7 +137,8 @@ reintenta avisarle al `Usuario`, sin volver a mandarlo.
 
 - **Agregar un nodo:** se lo suma a la lista de miembros y se lo levanta. Horde le reparte procesos y
   el sincronizador le crea las copias. **Sacar un nodo:** `AlwaysThursday.dar_de_baja_nodo/1`.
-- **Monitoreo:** cada nodo tiene un `MonitorDeCarga` que mide pedidos por segundo, duración promedio,
+- **Monitoreo:** cada nodo tiene un `MonitorDeCarga` que mide pedidos por segundo (de los últimos 5 s,
+  para que se vean las ráfagas), duración promedio,
   vuelos y usuarios del nodo, procesos y cola de ejecución. Cada 5 s lo escribe en el log y avisa con
   un *warning* si hay un **pico** (más de 50 pedidos por segundo). `GET /api/monitoreo` junta el
   resumen de todos los nodos y marca los caídos.

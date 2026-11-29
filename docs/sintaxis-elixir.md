@@ -641,6 +641,49 @@ funcion_handler = Function.capture(__MODULE__, :manejar_fin_de_request, 4)
 
 ---
 
+### Scripts sueltos: `Mix.install`, `__DIR__`, `System.cmd` y `System.halt`
+
+Lo usa `scripts/pruebas_cluster.exs`, un archivo `.exs` que se corre con `elixir archivo.exs`, fuera
+del proyecto.
+
+- `Mix.install([{:req, "~> 0.5"}])`: descarga y carga dependencias solo para ese script, sin tocar
+  `mix.exs`. La primera vez necesita internet; después queda en caché.
+- `Req.request(method: :post, url: "...", json: mapa, retry: false)`: un pedido HTTP. Devuelve
+  `{:ok, respuesta}` (con `respuesta.status` y `respuesta.body`, que ya viene decodificado si es
+  JSON) o `{:error, excepcion}`. `Exception.message(excepcion)` da el texto del error.
+- `__DIR__`: la carpeta del archivo que se está corriendo. `Path.expand("..", __DIR__)` es la
+  carpeta de arriba (la raíz del repo).
+- `System.cmd("docker", ["compose", "kill", "nodo1"], cd: carpeta, stderr_to_stdout: true)`: corre
+  un programa del sistema y devuelve `{salida, codigo_de_salida}`.
+- `System.halt(1)`: termina el programa con ese código de salida (distinto de 0 = algo falló).
+- `IO.puts(texto)`: imprime una línea. `inspect(valor)`: cualquier valor como texto, para mostrarlo.
+
+### Correr en paralelo: `Task.async_stream`
+
+```elixir
+resultados = Task.async_stream(elementos, funcion, max_concurrency: 20, timeout: 60_000)
+Enum.map(resultados, fn {:ok, resultado} -> resultado end)
+```
+
+Corre `funcion` para cada elemento, cada una en su propio proceso, con hasta `max_concurrency` a
+la vez, y entrega los resultados en el mismo orden que los elementos (cada uno como
+`{:ok, resultado}`). En el script se usa para que 100 usuarios compren al mismo tiempo. A diferencia
+de `Task.Supervisor.async_stream_nolink`, las tareas quedan linkeadas a quien las lanza: si una
+falla, falla el script (que es lo que queremos en una prueba).
+
+### Rangos y más funciones de listas, mapas y keywords
+- `1..100`: un rango. `Enum.to_list(1..100)` lo convierte en la lista `[1, 2, ..., 100]`.
+- `Enum.zip(lista_a, lista_b)`: une las dos listas de a pares: `[{a1, b1}, {a2, b2}, ...]`.
+- `Enum.concat(lista_de_listas)`: una sola lista con todos los elementos.
+- `Enum.frequencies_by(lista, fn x -> clave end)`: cuántos elementos hay por clave, por ejemplo
+  `%{201 => 10, 409 => 90}`.
+- `Enum.at(lista, posicion)`: el elemento en esa posición (empieza en 0).
+- `List.delete(lista, elemento)`: la lista sin ese elemento. `List.first(lista)`: el primero.
+- `Keyword.put(opciones, :json, cuerpo)`: agrega (o reemplaza) una opción en una lista de opciones
+  `[clave: valor]`.
+- `rem(a, b)`: resto de la división entera (`rem(7, 3)` es `1`). En el script reparte los pedidos
+  entre los tres nodos.
+
 ## 7. Phoenix: Router y Endpoint
 
 `router.ex` y `endpoint.ex` usan **macros**: palabras que parecen funciones pero que, al compilar,

@@ -14,10 +14,12 @@ defmodule AlwaysThursday.Monitoreo.MonitorDeCarga do
   error, **desengancha el handler** y lo deja en el log. Desde ahí el nodo no cuenta requests
   hasta que el monitor se reinicie y lo vuelva a enganchar.
 
-  ## Métricas (acumuladas desde que arrancó el monitor)
+  ## Métricas
 
-    * requests por segundo: requests totales / segundos desde que arrancó.
-    * duración promedio de los requests, en milisegundos.
+    * requests por segundo **de la última ventana de 5 s**: los requests que llegaron entre los dos
+      últimos reportes, divididos por los segundos que pasaron entre ellos. Así se ve una ráfaga
+      aunque el nodo lleve mucho tiempo prendido. Al arrancar vale 0 hasta el primer reporte.
+    * duración promedio de los requests, en milisegundos (acumulada desde que arrancó el monitor).
     * vuelos y usuarios que corren en este nodo (lectura local de los registries de Horde).
     * procesos totales de la VM y run queue (procesos listos esperando un scheduler).
 
@@ -26,8 +28,10 @@ defmodule AlwaysThursday.Monitoreo.MonitorDeCarga do
 
   ## Estado del proceso
 
-  `%{requests_totales: n, duracion_total_ms: n, momento_arranque_ms: n}`. El momento de arranque es
-  tiempo monotónico (solo sirve para medir intervalos).
+  `%{requests_totales: n, duracion_total_ms: n, requests_en_ventana: n, inicio_ventana_ms: n,
+  requests_por_segundo: n}`. `requests_en_ventana` cuenta desde `inicio_ventana_ms` (tiempo
+  monotónico, solo sirve para medir intervalos); en cada reporte se calcula `requests_por_segundo`
+  y la ventana vuelve a cero.
   """
   use GenServer
 
@@ -84,7 +88,9 @@ defmodule AlwaysThursday.Monitoreo.MonitorDeCarga do
     estado_proceso = %{
       requests_totales: 0,
       duracion_total_ms: 0,
-      momento_arranque_ms: System.monotonic_time(:millisecond)
+      requests_en_ventana: 0,
+      inicio_ventana_ms: System.monotonic_time(:millisecond),
+      requests_por_segundo: 0.0
     }
 
     {:ok, estado_proceso}
@@ -94,7 +100,8 @@ defmodule AlwaysThursday.Monitoreo.MonitorDeCarga do
     estado_actualizado = %{
       estado_proceso
       | requests_totales: estado_proceso.requests_totales + 1,
-        duracion_total_ms: estado_proceso.duracion_total_ms + duracion_ms
+        duracion_total_ms: estado_proceso.duracion_total_ms + duracion_ms,
+        requests_en_ventana: estado_proceso.requests_en_ventana + 1
     }
 
     {:reply, :ok, estado_actualizado}
@@ -105,7 +112,8 @@ defmodule AlwaysThursday.Monitoreo.MonitorDeCarga do
   end
 
   def handle_info(:reportar, estado_proceso) do
-    resumen = calcular_resumen(estado_proceso)
+    estado_con_ventana_cerrada = cerrar_ventana(estado_proceso)
+    resumen = calcular_resumen(estado_con_ventana_cerrada)
     texto_resumen = resumen_a_texto(resumen)
 
     if resumen.pico do
@@ -115,7 +123,7 @@ defmodule AlwaysThursday.Monitoreo.MonitorDeCarga do
     end
 
     Process.send_after(self(), :reportar, @intervalo_reporte_ms)
-    {:noreply, estado_proceso}
+    {:noreply, estado_con_ventana_cerrada}
   end
 
   # ---------------------------------------------------------------------------------------------
@@ -141,13 +149,25 @@ defmodule AlwaysThursday.Monitoreo.MonitorDeCarga do
       )
   end
 
-  defp calcular_resumen(estado_proceso) do
-    milisegundos_desde_arranque =
-      System.monotonic_time(:millisecond) - estado_proceso.momento_arranque_ms
+  # Calcula los requests por segundo de la ventana que termina ahora y arranca una nueva.
+  defp cerrar_ventana(estado_proceso) do
+    momento_actual_ms = System.monotonic_time(:millisecond)
+    milisegundos_de_ventana = momento_actual_ms - estado_proceso.inicio_ventana_ms
 
-    # Mínimo 1 ms, para no dividir por cero si se consulta justo al arrancar.
-    segundos_desde_arranque = max(milisegundos_desde_arranque, 1) / 1_000
-    requests_por_segundo = estado_proceso.requests_totales / segundos_desde_arranque
+    # Mínimo 1 ms, para no dividir por cero.
+    segundos_de_ventana = max(milisegundos_de_ventana, 1) / 1_000
+    requests_por_segundo = estado_proceso.requests_en_ventana / segundos_de_ventana
+
+    %{
+      estado_proceso
+      | requests_en_ventana: 0,
+        inicio_ventana_ms: momento_actual_ms,
+        requests_por_segundo: requests_por_segundo
+    }
+  end
+
+  defp calcular_resumen(estado_proceso) do
+    requests_por_segundo = estado_proceso.requests_por_segundo
 
     duracion_promedio_ms =
       if estado_proceso.requests_totales == 0 do

@@ -85,10 +85,19 @@ defmodule AlwaysThursday do
 
   # pedido_asientos: %{ventana: n, pasillo: n, centro: n, cualquiera: n}.
   # Devuelve {:ok, asientos_asignados} o {:error, motivo}, con motivo :vuelo_inexistente,
-  # :sin_reserva, :compra_existente, {:sin_lugar, tipos_faltantes} o :no_disponible.
+  # :vuelo_cerrado, :sin_reserva, :compra_existente, {:sin_lugar, tipos_faltantes} o
+  # :no_disponible.
+  #
+  # Cuando se vende el último asiento, el Vuelo cierra y su proceso termina con :normal. Las
+  # compras que esperaban en su mailbox reciben un exit {:normal, _}: se responde :vuelo_cerrado
+  # (la API da 409). Cualquier otro exit sigue de largo (let it crash, 500).
   def comprar_asientos(vuelo_id, usuario_id, pedido_asientos) do
     if vuelo_existe?(vuelo_id) do
-      AlwaysThursday.Vuelo.comprar(vuelo_id, usuario_id, pedido_asientos)
+      try do
+        AlwaysThursday.Vuelo.comprar(vuelo_id, usuario_id, pedido_asientos)
+      catch
+        :exit, {:normal, _detalle_del_call} -> {:error, :vuelo_cerrado}
+      end
     else
       {:error, :vuelo_inexistente}
     end
