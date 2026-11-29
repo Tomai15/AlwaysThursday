@@ -83,7 +83,7 @@ if config_env() != :test do
 end
 
 # Puerto HTTP: número final del nombre del nodo + 4000 (nodo2@maquina -> 4002). Sin nombre
-# (nonode@nohost) o sin número final -> 4000. Ver docs/decisiones.md (2026-11-15).
+# (nonode@nohost) o sin número final -> 4000.
 nombre_del_nodo = Atom.to_string(node())
 [parte_antes_de_la_arroba | _resto] = String.split(nombre_del_nodo, "@")
 

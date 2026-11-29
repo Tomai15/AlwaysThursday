@@ -1,8 +1,212 @@
-# Arquitectura
+# Arquitectura y decisiones
 
-Diagramas del sistema tal como está implementado (2026-11-23). El detalle de cada decisión está en
-[`decisiones.md`](decisiones.md) y el resumen de la distribución en
-[`distribucion-en-curso.md`](distribucion-en-curso.md).
+Sistema de reservas de vuelos para *Levantar vuelo*, hecho en Elixir/OTP. Este documento cuenta
+**qué decidimos y por qué** y después describe la **arquitectura**: los componentes, cómo se
+comunican, dónde vive el estado y qué pasa cuando algo falla.
+
+## En una frase
+
+Cada vuelo y cada usuario es **un proceso** (un actor) que vive en algún nodo del cluster. Ese
+proceso es el único que decide sobre sus datos. Antes de confirmar cualquier cambio, lo copia en los
+otros nodos y espera a que **la mayoría** lo haya guardado. Si se cae su nodo, el proceso se levanta
+en otro nodo y recupera el estado desde esas copias.
+
+## Lo que decidimos y por qué
+
+### 1. Modelo de concurrencia: un actor por vuelo, por usuario y por interés
+
+Usamos **paso de mensajes entre actores** (procesos de Erlang, `GenServer`). Cada vuelo es un
+proceso, y sus reservas y compras viven adentro de él. Cada usuario y cada alerta de vuelo
+(`InteresVuelo`) también es un proceso.
+
+Un proceso atiende los mensajes de su *mailbox* **de a uno**. Si dos personas quieren el último
+asiento al mismo tiempo, sus pedidos se encolan en el mailbox del vuelo y se resuelven en orden: no
+hacen falta locks y no hay condiciones de carrera sobre los asientos.
+
+> *Motivo:* "lo más simple es tenerlo dentro de Vuelo, de esta manera además aprovechamos el mailbox
+> de Vuelo y no tenemos que solucionar las condiciones de carrera".
+
+### 2. CAP: priorizamos la consistencia antes que la disponibilidad (sin sobreventa)
+
+El requisito que guía todo el diseño es que **nunca se venda dos veces el mismo asiento** y que
+**no se pierda una reserva ni una compra confirmada**. Por eso, ante una partición de red, el sistema
+elige **consistencia (C) por sobre disponibilidad (A)**: prefiere contestar "no disponible" (HTTP 503)
+antes que confirmar algo que después pueda contradecirse.
+
+> *Motivo:* "Cualquier cambio de estado requiere una validación para estar seguro de no generar
+> sobreventa." / "prefiero recuperar el estado que seguir vendiendo asientos."
+
+La única excepción son las alertas de vuelos (ver el punto 7).
+
+### 3. Replicación pasiva: un solo proceso decide, los demás nodos guardan copias
+
+Hay **un único** proceso por vuelo en todo el cluster (el "dueño"), y cada nodo guarda una **copia**
+de su estado. Las copias no deciden nada: solo guardan lo que el dueño les manda.
+
+La alternativa era la replicación **activa**: cada nodo corre su propio proceso del vuelo y todos
+procesan cada pedido. Para que no se contradigan hace falta que todos procesen los pedidos en el
+mismo orden, lo que exige un algoritmo de consenso (Raft o similar).
+
+> *Motivo:* es más difícil gestionar dos pedidos a la vez sobre el mismo vuelo en varios lugares que
+> dejar que lo ordene directamente el mailbox de un único proceso (se apoya en el punto 1).
+
+### 4. Una escritura se confirma recién cuando la guardó la mayoría
+
+Cuando el `Vuelo` acepta una reserva o una compra, manda su estado completo a la copia de **cada**
+nodo, en paralelo, y **recién cuando lo guardaron más de la mitad de los nodos** (2 de 3) le contesta
+al cliente y manda los mails.
+
+Si contestara antes de copiar y el nodo se cayera en ese instante, la compra confirmada se perdería
+y el asiento podría revenderse. Con la mayoría, cualquier conjunto de nodos que sobreviva tiene al
+menos una copia con el último estado confirmado.
+
+Cada estado lleva una **versión** (`{época, nodo, contador}`). Las copias solo aceptan versiones más
+nuevas que la que tienen, y al restaurar se toma la más alta.
+
+### 5. Partición de red: la minoría deja de escribir
+
+Si la red se parte, el lado con **menos de la mitad** de los nodos no logra juntar la mayoría del
+punto 4 y **rechaza todas las escrituras** con 503. Además, Horde (con `UniformQuorumDistribution`)
+no deja que la minoría cree ni relance procesos. El lado con mayoría sigue funcionando normalmente.
+
+Así es imposible que los dos lados vendan el mismo asiento a la vez: como mucho uno tiene mayoría.
+Para que "la mitad" no cambie durante una partición, el cluster tiene una **lista fija de miembros**,
+y los nodos caídos también cuentan.
+
+> *Motivo:* "prefiero perder disponibilidad y mantener lo más posible la consistencia".
+
+### 6. Recuperación ante la caída de un nodo
+
+Si se cae un nodo, **Horde** relanza en los nodos vivos los vuelos y usuarios que vivían ahí. El
+proceso relanzado pide su estado a las copias de los demás nodos, toma la **versión más alta** y sigue
+atendiendo con todas sus reservas. Mientras no logra juntar respuestas de la mayoría, queda
+"restaurando" y contesta 503.
+
+Cuando el nodo vuelve, un **sincronizador** le vuelve a crear las copias que le faltan, y Horde le
+devuelve los procesos que le corresponden.
+
+> *Motivo:* la consigna exige no perder reservas si se cae un nodo, y el estado vive solo en memoria
+> (no se puede persistir en disco): la única forma de recuperarlo es desde los otros nodos.
+
+### 7. Las alertas de vuelos (`InteresVuelo`) no tienen copias
+
+Una alerta ("avisame si aparece un vuelo EZE → COR en diciembre") es un proceso ubicado por Horde,
+sin copias de su estado. Si se cae su nodo, Horde la relanza con los mismos datos de arranque, pero
+olvida de qué vuelos ya avisó: puede volver a avisar el mismo vuelo.
+
+> *Motivo:* "si se manda un mail nuevamente no pasa nada" / "es preferible avisar dos veces que no
+> avisar nunca".
+
+### 8. Notificaciones desacopladas: PubSub y mails en un proceso aparte
+
+- Cuando se crea un vuelo, se publica en un **PubSub distribuido**, en un tópico por ruta y mes
+  (`EZE:COR:2026-12`). Cada alerta se suscribe solo a su tópico y, al nacer, además revisa los vuelos
+  que ya existían.
+  > *Motivo:* tópico por ruta "para ahorrar procesamiento con filtros innecesarios"; revisar los
+  > existentes porque una alerta creada después no vio lo que ya se publicó.
+- Los mails los manda un **`Task` aparte**, supervisado, que reintenta hasta que sale. El `Usuario`
+  lo encarga y no espera al servidor de mail.
+  > *Motivo:* "prefiero que el envío de mails quede desacoplado" / "si o si tiene que salir ese mail".
+
+### 9. Escalado manual y monitoreo por nodo
+
+- **Agregar un nodo:** se lo suma a la lista de miembros y se lo levanta. Horde le reparte procesos y
+  el sincronizador le crea las copias. **Sacar un nodo:** `AlwaysThursday.dar_de_baja_nodo/1`.
+- **Monitoreo:** cada nodo tiene un `MonitorDeCarga` que mide pedidos por segundo, duración promedio,
+  vuelos y usuarios del nodo, procesos y cola de ejecución. Cada 5 s lo escribe en el log y avisa con
+  un *warning* si hay un **pico** (más de 50 pedidos por segundo). `GET /api/monitoreo` junta el
+  resumen de todos los nodos y marca los caídos.
+
+> *Motivo:* manual "porque era más sencillo de gestionar" (la consigna da el escalado automático como
+> bonus).
+
+### 10. Despliegue en Docker con un balanceador
+
+Cada nodo corre en su propio contenedor (`nodo1`, `nodo2`, `nodo3`). Un **nginx** reparte los pedidos
+entre los tres (round-robin) y deja de mandarle a un nodo caído. El front (React) también corre en el
+compose.
+
+> *Motivo:* "para hacerlo más real". Además, los nodos se descubren con libcluster (Gossip por
+> multicast), que no funciona con varios nodos en una misma PC con Windows.
+
+## Componentes
+
+| Componente | Qué es | Qué hace |
+|---|---|---|
+| `Vuelo` | `GenServer`, uno por vuelo en el cluster, ubicado por Horde | Dueño de los asientos, las reservas y las compras. Cierra la oferta por tiempo o cuando se vende todo, y avisa a las reservas canceladas. |
+| `Usuario` | `GenServer`, uno por usuario en el cluster, ubicado por Horde | Guarda las compras, las cancelaciones y los vuelos que coincidieron con sus alertas. Encarga los mails. |
+| `InteresVuelo` | `GenServer`, uno por alerta, ubicado por Horde, sin copias | Escucha el tópico de su ruta y le avisa al `Usuario` cada vuelo que coincide. |
+| `VueloRespaldo` / `UsuarioRespaldo` | `GenServer`, una copia por vuelo/usuario en **cada** nodo | Guardan el último estado confirmado (solo versiones más nuevas) y lo entregan al restaurar. |
+| Grupos `:pg` | Un grupo por vuelo/usuario | Permiten que el dueño encuentre sus copias en todos los nodos. |
+| `VueloSincronizador` / `UsuarioSincronizador` | `GenServer`, uno por nodo | Al arrancar y cuando aparece un nodo, crean las copias que faltan. |
+| Horde (`Horde.Registry` + `Horde.DynamicSupervisor`) | Registro y supervisor distribuidos | Ubican cada proceso por su id desde cualquier nodo y los relanzan en otro nodo si se cae el suyo. |
+| libcluster (Gossip) | Formación del cluster | Los nodos se descubren y se conectan solos. |
+| `Phoenix.PubSub` | Publicador/suscriptor distribuido | Avisa la creación de vuelos a las alertas de esa ruta y mes. |
+| `EnvioMail` | `Task` bajo un `DynamicSupervisor` | Manda un mail por SMTP y se reintenta si falla. |
+| `MonitorDeCarga` | `GenServer`, uno por nodo | Mide la carga del nodo y detecta picos. |
+| API REST (Phoenix) + fachada `AlwaysThursday` | Capa web | Valida los pedidos y llama a los procesos a través de la fachada. |
+| nginx | Balanceador | Reparte los pedidos HTTP entre los nodos vivos. |
+| Front (React + Vite) | Cliente de prueba | Interfaz para crear usuarios, vuelos y alertas, reservar y comprar. |
+
+### API REST
+
+| Método y ruta | Qué hace |
+|---|---|
+| `POST /api/usuarios` | Crea un usuario. |
+| `POST /api/usuarios/:usuario_id/intereses` | Crea una alerta de vuelo para el usuario. |
+| `GET /api/usuarios/:usuario_id/vuelos_coincidentes` | Vuelos que coincidieron con sus alertas. |
+| `POST /api/vuelos` | Publica un vuelo. |
+| `GET /api/vuelos/:vuelo_id` | Datos del vuelo y su oferta. |
+| `POST /api/vuelos/:vuelo_id/reservas` | Reserva un asiento. |
+| `POST /api/vuelos/:vuelo_id/reservas/:usuario_id/compra` | Compra la reserva (todo o nada). |
+| `GET /api/monitoreo` | Carga de cada nodo y picos. |
+
+Errores: **400** si el pedido es inválido, **404** si el vuelo o el usuario no existe, **409** por reglas del negocio (por ejemplo, ya
+tenés una reserva) y **503** cuando no hay mayoría, mientras se restaura o mientras el vuelo cierra.
+
+## Comunicación entre componentes
+
+| De → a | Cómo | Para qué |
+|---|---|---|
+| Cliente → nginx → cualquier nodo | HTTP | Cualquier nodo atiende cualquier pedido. |
+| Fachada → `Vuelo` / `Usuario` | `call` sincrónico, ubicado por `Horde.Registry` | Reservar, comprar, consultar. El proceso puede estar en otro nodo. |
+| `Vuelo` / `Usuario` → sus copias | `call` a **todas** las copias en paralelo; se espera a la mayoría | Replicar cada cambio antes de confirmarlo (punto 4). |
+| `Vuelo` / `Usuario` relanzado → copias | `call` a todas; se toma la versión más alta | Restaurar el estado (punto 6). |
+| `Vuelo` → `InteresVuelo` | PubSub (`broadcast`) | Avisar que se creó un vuelo en esa ruta y mes. |
+| `InteresVuelo` → `Usuario` | `call`, reintenta cada 1 s si el usuario no está disponible | Avisar un vuelo coincidente y estar seguro de que se guardó. |
+| `Vuelo` → `Usuario` | `cast`, después de confirmar con la mayoría | Avisar una compra confirmada o, al cerrar, una reserva cancelada. |
+| `Usuario` → `EnvioMail` | Se lanza un `Task` supervisado | Mandar el mail sin esperar al SMTP. |
+| Endpoint → `MonitorDeCarga` | `:telemetry` en cada pedido; `GET /api/monitoreo` llama al monitor de cada nodo | Medir la carga y juntar el resumen del cluster. |
+
+### Ejemplo: una compra
+
+```mermaid
+sequenceDiagram
+    participant C as Cliente
+    participant N3 as nodo3 (Endpoint)
+    participant V as Vuelo v1 (nodo1)
+    participant R1 as copia en nodo1
+    participant R2 as copia en nodo2
+    participant R3 as copia en nodo3
+    participant U as Usuario u7
+    participant M as Task EnvioMail
+
+    C->>N3: POST /api/vuelos/v1/reservas/u7/compra
+    N3->>V: comprar (call, Horde.Registry lo ubica)
+    Note over V: valida asientos en su mailbox,<br>de a un pedido por vez
+    par estado completo con versión nueva
+        V->>R1: guardá
+        V->>R2: guardá
+        V->>R3: guardá
+    end
+    R1-->>V: guardado
+    R2-->>V: guardado
+    Note over V: 2 de 3 = mayoría:<br>la compra queda confirmada
+    V-->>N3: ok
+    N3-->>C: 201
+    V-)U: compra confirmada (cast)
+    U->>M: mail de compra confirmada
+```
 
 ## Despliegue: nodos, copias y comunicación
 
@@ -172,3 +376,37 @@ flowchart TB
     classDef cluster fill:#f1f5f9,stroke:#334155,color:#000
     classDef mon fill:#fee2e2,stroke:#991b1b,color:#000
 ```
+
+## Limitaciones conocidas
+
+Las aceptamos a sabiendas. En ninguna se rompe la regla de no sobrevender: lo que se pierde es
+disponibilidad, o hay un aviso de más.
+
+- **Procesos que pasaron por una partición pueden perderse en la caída siguiente.** Si un nodo queda
+  aislado y la partición se cura, los vuelos que vivían en él quedan fuera del control de Horde: si
+  ese nodo se vuelve a caer, no se relanzan y dan 404, aunque sus copias con las reservas siguen en
+  los otros nodos. La causa son comportamientos de Horde 0.10.0 ante una partición (la minoría no
+  apaga sus procesos por un bug conocido, y al curar, el proceso que pierde el conflicto de nombres
+  se reinicia fuera del supervisor distribuido). Se reproduce con la prueba 7 del `README.md` seguida
+  de `docker compose kill nodo1`.
+  > *Motivo:* "Vamos con la opción A si solamente es una limitación de Horde."
+- **Una escritura rechazada puede "resucitar".** Si una escritura no junta mayoría, el cliente recibe
+  503, pero el cambio pudo haber quedado en alguna copia. Si el proceso muere justo después, la
+  restauración puede tomar esa versión. No hay sobreventa porque el cambio ya se había validado, y si
+  el cliente reintenta recibe "ya tenés una reserva".
+  > *Motivo:* "no es tan catastrófico siempre y cuando Juan intente comprar de nuevo y le dé error que
+  > ya compró."
+- **Un vuelo relanzado justo cuando se conecta un nodo podría arrancar como nuevo.** Antes de
+  decidir que un vuelo es nuevo, el proceso espera hasta 300 ms a ver sus copias. La ventana se achica
+  pero no desaparece, y como costo cada nodo crea como máximo unos 3 vuelos o usuarios por segundo.
+  > *Motivo:* "es un caso súper específico y poco probable" / "por consistencia".
+- **Escalar no acelera el vuelo más demandado:** es un único proceso. Además, cada nodo nuevo agrega
+  una copia, y cada escritura espera a la mayoría de todas.
+- **Una partición tarda ~60 s en detectarse** (el `net_ticktime` de Erlang). Mientras tanto, los
+  pedidos a procesos del nodo aislado esperan hasta su timeout. Una caída (`kill`) se detecta al
+  instante.
+- **Las lecturas no piden mayoría:** un `GET` en la minoría puede devolver un estado viejo.
+- **Sacar un nodo es un paso manual** (`dar_de_baja_nodo/1`), por la decisión del punto 9.
+- **Hay dependencias con vulnerabilidades conocidas sin actualizar** (`plug`, `idna`, `phoenix`). La
+  consigna deja la seguridad fuera de esta etapa.
+  > *Motivo:* "en ningún momento nos van a medir vulnerabilidades".

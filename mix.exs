@@ -31,7 +31,7 @@ defmodule AlwaysThursday.MixProject do
       {:swoosh, "~> 1.29"},
       {:gen_smtp, "~> 1.2"},
       {:dotenvy, "~> 1.2"},
-      # Versiones exactas: horde 0.10.0 es la que se verificó con nodos reales (ver docs/decisiones.md).
+      # Versiones exactas: horde 0.10.0 es la que se verificó con nodos reales.
       {:horde, "0.10.0"},
       {:libcluster, "3.4.1"},
       # La usa directo MonitorDeCarga (handler del evento de fin de request).

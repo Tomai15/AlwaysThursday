@@ -10,7 +10,7 @@ config :always_thursday, AlwaysThursdayWeb.Endpoint,
 config :phoenix, :stacktrace_depth, 20
 config :phoenix, :plug_init_mode, :runtime
 
-# Lista fija de miembros del cluster (ver docs/decisiones.md, 2026-11-14 y 2026-11-22). El cluster
+# Lista fija de miembros del cluster (ver docs/arquitectura.md, punto 5). El cluster
 # corre en Docker: cada nodo es un contenedor cuyo hostname es su nombre (nodo1@nodo1, ...).
 # El puerto HTTP de cada nodo sale del número final del nombre (nodo2 -> 4002).
 config :always_thursday, :miembros_cluster, [

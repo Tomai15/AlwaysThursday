@@ -5,7 +5,7 @@ defmodule AlwaysThursday.InteresVuelo.InteresVueloRootSupervisor do
   Usa `:rest_for_one`: si se cae el PubSub, mueren todos los intereses del nodo (cada suscriptor
   queda con `link` al registry del PubSub, verificado), y se reinician también el registry y el
   supervisor Horde de intereses. Como ese supervisor usa `:passive`, Horde muda los intereses del
-  nodo a los otros nodos sin perderlos (verificado con 3 nodos, ver `docs/distribucion-en-curso.md`).
+  nodo a los otros nodos sin perderlos (verificado con 3 nodos).
 
   Presupuesto de reinicios: el de por defecto (3 en 5 s).
   """

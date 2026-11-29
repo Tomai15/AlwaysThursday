@@ -9,9 +9,8 @@ Se puede usar IA (Claude, Codex, etc.) para escribir código, con una regla cent
 con sus pros y contras sin recomendar ninguna, y esperar la respuesta antes de implementar.
 
 - Reglas completas: [`AGENTS.md`](AGENTS.md). Codex lo lee automáticamente, y Claude Code lo lee a través de `CLAUDE.md`.
-- Decisiones tomadas: [`docs/decisiones.md`](docs/decisiones.md).
-- Arquitectura (diagramas de despliegue y de supervisión): [`docs/arquitectura.md`](docs/arquitectura.md).
-- Trabajo en curso (distribución, para retomar): [`docs/distribucion-en-curso.md`](docs/distribucion-en-curso.md).
+- Arquitectura y decisiones (qué priorizamos y por qué, componentes, comunicación y diagramas):
+  [`docs/arquitectura.md`](docs/arquitectura.md).
 
 ## Desarrollo
 
@@ -241,6 +240,5 @@ nodo1. Para reproducirlo: prueba 7 completa (aislar y curar) y después `docker 
 Causa: una combinación de comportamientos de Horde 0.10.0 ante la partición (la minoría relanza
 procesos por una carrera al detectar las caídas, no apaga los suyos, y al curar el perdedor de cada
 conflicto de nombres se reinicia fuera del control del supervisor distribuido). Se decidió aceptarlo
-como limitación conocida. Detalle paso a paso en
-[`docs/distribucion-en-curso.md`](docs/distribucion-en-curso.md) y la decisión en
-[`docs/decisiones.md`](docs/decisiones.md).
+como limitación conocida (ver "Limitaciones conocidas" en
+[`docs/arquitectura.md`](docs/arquitectura.md)).

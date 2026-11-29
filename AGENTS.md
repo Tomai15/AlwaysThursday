@@ -52,7 +52,7 @@ Cualquier cosa que cambie el diseño, el comportamiento o la forma del sistema. 
 - Agregar, quitar o actualizar dependencias.
 - Configuración (`config/*.exs`, variables de entorno).
 - Qué testear, cómo testearlo y qué casos cubrir.
-- Cambiar código que ya existe y fue decidido antes (ver `docs/decisiones.md`).
+- Cambiar código que ya existe y fue decidido antes (ver `docs/arquitectura.md`).
 
 ## Qué NO es una decisión (lo podés hacer sin preguntar)
 
@@ -104,8 +104,8 @@ Reglas del formato:
 ## Si el humano dice "elegí vos"
 
 Recordale amablemente la regla de este proyecto y pedile que elija. Si insiste explícitamente en delegar,
-hacelo, pero registrá la decisión en `docs/decisiones.md` con **"Decidido por: delegado a la IA"** y explicá
-qué elegiste y por qué.
+hacelo, pero si es una decisión de arquitectura registrala en `docs/arquitectura.md` aclarando que fue
+**delegada a la IA**, y explicá qué elegiste y por qué.
 
 ## Estilo de código
 
@@ -140,31 +140,16 @@ Todo `GenServer` del proyecto sigue la convención de `AlwaysThursday.Usuario.Us
 2. **Listar las decisiones pendientes** que implica el pedido.
 3. **Consultarlas** con el formato de arriba y esperar las respuestas.
 4. **Implementar solo lo confirmado.** Si durante la implementación aparece una decisión nueva, frená y consultala.
-5. **Registrar** en `docs/decisiones.md` las decisiones de diseño o funcionamiento (ver "Registro de decisiones").
+5. **Registrar** en `docs/arquitectura.md` las decisiones de arquitectura (ver "Registro de decisiones").
 6. **Explicar el código escrito**: qué hace cada parte relevante y cómo se relaciona con lo que se decidió.
 7. Correr `mix format` y `mix test` antes de dar la tarea por terminada, y reportar el resultado real.
 
 ## Registro de decisiones
 
-Se registran solo las decisiones que afectan el **diseño o el funcionamiento del sistema**: abstracciones OTP,
-árbol de supervisión, estrategias de restart, comunicación entre procesos, forma y ubicación del estado, manejo
-de errores, API pública, etc.
+Se registran solo las decisiones de **arquitectura**: qué se priorizó y por qué (modelo de concurrencia,
+CAP, replicación, recuperación ante fallos, escalado, despliegue). Van en la sección "Lo que decidimos y
+por qué" de `docs/arquitectura.md`, en prosa, con el motivo en palabras del equipo. Si el humano no dio un
+motivo, preguntáselo.
 
-**No** se registran las decisiones sobre el proceso de trabajo, por ejemplo qué casos testear o cuándo encarar
-un tema ("la persistencia queda para más adelante"). Esas se siguen consultando con el formato de arriba, pero
-no van a `docs/decisiones.md`.
-
-Cada decisión que sí se registra se agrega al final de `docs/decisiones.md` con esta plantilla:
-
-```markdown
-## AAAA-MM-DD — Título corto de la decisión
-
-- **Decidido por:** nombre del integrante (o "delegado a la IA")
-- **Herramienta IA:** Claude / Codex / otra
-- **Contexto:** qué se estaba haciendo
-- **Opciones consideradas:** lista breve
-- **Elegida:** la opción elegida
-- **Motivo:** el razonamiento del humano, con sus palabras
-```
-
-Si el humano no dio un motivo, preguntáselo; es la parte más valiosa del registro.
+Los detalles de implementación (timeouts, nombres, estructura de módulos, qué testear) se siguen
+consultando con el formato de arriba, pero **no** se registran.
